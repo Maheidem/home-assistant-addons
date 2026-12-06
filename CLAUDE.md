@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Home Assistant add-on repository. The main add-on is **Claude Terminal** (`claude-terminal/`): a Debian container that exposes the Claude Code CLI via a `ttyd` web terminal, mounted into the HA dashboard via ingress. (`opencode-terminal/` is a separate, independent add-on.)
+Home Assistant add-on repository. The main add-on is **Claude Terminal** (`claude-terminal/`): a Debian container that exposes the Claude Code CLI via a `ttyd` web terminal, mounted into the HA dashboard via ingress. (`opencode-terminal/` and `pi-agent/` are separate, independent add-ons. `pi-agent/` is a fork of yannick-vinkesteijn/ha-addons `pi-agent` 0.1.2 with Pi 1.8.0 and its own `pi-agent/LICENSE`. It uses an Alpine base image and local build. It has its own tests: `cd pi-agent && uv run --no-project --with pytest --with pyyaml pytest tests`. Its local proof script is `pi-agent/dev/run-local.sh`.)
 
 ## Development Environment
 
