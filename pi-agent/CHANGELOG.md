@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+- hass-mcp updated from 0.2.0 to 0.6.3. It adds dashboard, history range and statistics tools. It runs on a Python 3.13 that uv installs.
+- New option `ha_mcp_url`: adds the `ha` MCP server (ha-mcp, tools `ha_*`) from your Home Assistant MCP Server app, by Streamable HTTP. `enable_mcp` stays the master switch for both servers.
+- pi-mcp-adapter updated from 5.1.0 to 7.0.1. Pi's `codemode` can now call the MCP tools. `+codemode` is added to `defaultTools`.
+- The MCP file `/root/.config/mcp/mcp.json` now holds `${SUPERVISOR_TOKEN}` and `${HA_MCP_URL}` references, not the token. No token or secret URL is stored. Choices you make in `/mcp` (disabled servers, direct tools) are saved by the adapter in `<working directory>/.pi/mcp-adapter.json` and `/data/pi-agent/mcp-adapter.json`, and survive a restart.
+- Permission policy: read-only tools of both servers run without a question, also when called from codemode. All other MCP tools ask. `mcp.json` and `mcp-adapter.json` are not writable by the agent.
+- hass-mcp dashboard backups go to `/data/dashboard-backups`.
+- Default `AGENTS.md` and skill: ha-mcp is the main tool set (`ha_get_skill_guide()` first, `ha_*` tools instead of file edits). These files are copied once. To refresh an existing install, see the README.
+
 ## 0.2.0
 - Fork of pi-agent 0.1.2 from yannick-vinkesteijn/ha-addons (MIT).
 - Pi updated from 1.1.0 to 1.8.0.

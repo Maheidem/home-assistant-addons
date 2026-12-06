@@ -29,14 +29,15 @@ ARG PI_VERSION=1.8.0
 ENV PI_SEED_DIR=/opt/pi-seed
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION} \
     && mkdir -p ${PI_SEED_DIR} \
-    && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-mcp-adapter@5.1.0 \
+    && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-mcp-adapter@7.0.1 \
     && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-permission-system@0.8.0 \
     && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:@juicesharp/rpiv-web-tools@2.12.0 \
     && pi --version
 
-# Home Assistant MCP server
-ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin
-RUN uv tool install hass-mcp==0.2.0
+# Home Assistant MCP server (small fallback set). hass-mcp 0.6.x needs Python >= 3.13: uv installs its own.
+ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/uv-python
+# The base image adds wheels.home-assistant.io as an extra index; it has older mcp/typer, so use PyPI only.
+RUN UV_EXTRA_INDEX_URL= uv tool install --python 3.13 hass-mcp==0.6.3
 
 # Home Assistant CLI
 ARG HA_CLI_VERSION=5.2.0

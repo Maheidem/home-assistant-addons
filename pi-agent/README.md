@@ -4,7 +4,7 @@
 > This fork runs Pi 1.8.0 and builds the image on the device.
 
 The [Pi](https://pi.dev) coding agent in a Home Assistant sidebar terminal. Use any token-based model (Mistral, AKI.IO,
-any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools via hass-mcp.
+any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools through two MCP servers: ha-mcp (main) and hass-mcp (small fallback).
 
 ## Quick start
 1. Add this repository to the add-on store: `https://github.com/Maheidem/home-assistant-addons`, then install **Pi Agent**.
@@ -30,7 +30,28 @@ default_model: ""          # optional
 ```
 `models.json` and the default provider/model are regenerated on every start; keys are never written into it.
 `AGENTS.md`, skills and installed packages are seeded once and are yours to edit (`/data/pi-agent`).
+To replace your `AGENTS.md` and the `home-assistant-config` skill with the newer defaults of an update, run in the add-on terminal
+(it keeps your old files as `*~`): `cp -b /opt/defaults/AGENTS.md /data/pi-agent/AGENTS.md && cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
 Extra provider settings can go in `/config/models.override.json` (merged over the generated file).
+
+## Home Assistant MCP servers
+`enable_mcp` (default on) is the master switch. It gives the agent two MCP servers:
+
+| Server name | Tools | Source | Option |
+|---|---|---|---|
+| `ha` | `ha_*` (main set) | Your Home Assistant MCP Server app (ha-mcp), by Streamable HTTP | `ha_mcp_url` |
+| `homeassistant` | entities, services, history, dashboards | hass-mcp 0.6.3, runs in this add-on | none |
+
+- `ha_mcp_url`: install and start the **Home Assistant MCP Server** app first. Copy its URL, with the secret path, from the app's Log tab:
+  `http://<home assistant IP>:9583/<secret_path>`. Empty means the `ha` server is not added.
+- The URL and the Supervisor token are not written to `/data`. The generated file `/root/.config/mcp/mcp.json` (rebuilt at each start) holds the references `${HA_MCP_URL}` and `${SUPERVISOR_TOKEN}` only.
+- In Pi, `/mcp` opens the adapter panel: disable a server (`ctrl+d`), switch tools between direct and proxy, reconnect.
+  Press `ctrl+s` to save. The adapter writes the choices to two files that survive a restart:
+  `disabled` goes to `<working directory>/.pi/mcp-adapter.json` (default `/homeassistant/.pi/mcp-adapter.json`, inside your Home Assistant config folder);
+  direct tools go to `/data/pi-agent/mcp-adapter.json`. Delete the files to reset the choices.
+- Codemode is on: each start adds `+codemode` to `defaultTools` again, so removing it by hand does not last. A script reaches the tools as `tools.mcp__ha__<tool>`.
+- Read-only tools run without a question. All other tools ask first.
+- hass-mcp saves a copy of a dashboard before each change in `/data/dashboard-backups`.
 
 ## Safety: it asks first
 An agent with access can destroy things: delete files, break your config, or send data to your model provider. So:

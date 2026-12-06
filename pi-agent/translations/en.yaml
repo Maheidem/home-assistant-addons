@@ -19,7 +19,10 @@ configuration:
     description: Stops the agent's file tools from reading secrets.yaml, .storage, .cloud, .git, ssl, backups and key files, and from writing them. A speed bump, not a sandbox: shell commands, directory-wide grep/find and symlinks can get around it. Writes and shell commands always ask first.
   enable_mcp:
     name: Home Assistant MCP
-    description: Give the agent entity/service access through hass-mcp.
+    description: Master switch for the Home Assistant tools. On gives the agent hass-mcp (small tool set, runs in this add-on) and, when ha_mcp_url is set, ha-mcp (tools ha_*).
+  ha_mcp_url:
+    name: ha-mcp URL
+    description: "Optional. Full URL of your Home Assistant MCP Server app, with its secret path, for example http://192.168.1.10:9583/<secret_path>. Open that app in Home Assistant (Settings, Apps) and copy the URL from its Log tab. The host is the IP address of Home Assistant; the port is 9583. Install and start that app first. Empty means ha-mcp is not added."
   session_persistence:
     name: Persistent session (tmux)
     description: Keep the terminal session alive when you close the panel.

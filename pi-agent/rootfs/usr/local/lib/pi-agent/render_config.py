@@ -5,7 +5,11 @@ Called by run.sh on every start. Writes the generated files and prints `export N
 lines on stdout for run.sh to eval; all log output goes to stderr.
 
 Ownership model:
-  - models.json, pi-permissions.jsonc, MCP config, defaults in settings.json -> regenerated each start
+  - models.json, pi-permissions.jsonc, ~/.config/mcp/mcp.json (the MCP servers), defaults in settings.json
+      -> regenerated each start
+  - <agent dir>/mcp-adapter.json and <working dir>/.pi/mcp-adapter.json (per-server choices made in Pi's
+    /mcp panel: disabled, direct tools, lifecycle) -> written by the adapter, never touched here,
+    so the choices survive a restart
   - AGENTS.md, skills, packages the user installed                          -> seeded once, never overwritten
   - /config/models.override.json, /config/pi-permissions.override.json
       -> optional, deep-merged over the generated files
@@ -63,6 +67,11 @@ PPS_DIR = Path(os.environ.get("PPS_DIR", "/opt/pps"))
 
 # Extensions bundled in the image; re-synced from the seed when their version changes.
 PINNED_PACKAGES = ["pi-permission-system", "pi-mcp-adapter", "@juicesharp/rpiv-web-tools"]
+
+# MCP server names. The generated entries hold only ${VAR} references, so no secret is written to /data
+# (the adapter may copy an entry into its persistent mcp-adapter.json when the user changes a setting).
+HASS_MCP_SERVER = "homeassistant"  # small fallback set (hass-mcp, runs in this container)
+HA_MCP_SERVER = "ha"  # main set (ha-mcp, in the user's own Home Assistant MCP Server app; tools ha_*)
 
 # Environment variable holding each web-search provider's API key.
 WEB_KEY_VAR = {
@@ -326,6 +335,23 @@ def build_models(opts: dict[str, Json], discover: Discoverer = discover_models) 
 # --- permission policy -------------------------------------------------------------------------
 
 
+# Read-only tool names. Everything else asks. Two forms are needed: the adapter's `mcp` proxy tool is
+# matched by `mcp` rules ("<server>:<tool>"); every MCP call also runs as a nested Pi tool call named
+# `mcp__<server>__<tool>` (also from a codemode script) and is matched by `tools` rules.
+MCP_READ_TOOLS = {
+    HASS_MCP_SERVER: ["get_*", "list_*", "search_*", "domain_summary*", "system_overview"],
+    HA_MCP_SERVER: ["ha_get_*", "ha_search*", "ha_list_*", "ha_config_get_*", "ha_config_list_*", "ha_eval_template"],
+}
+
+
+def mcp_policy() -> dict[str, str]:
+    """`mcp` rules: ask for everything, allow the read-only tools of both servers."""
+    rules = {"*": "ask"}
+    for server, patterns in MCP_READ_TOOLS.items():
+        rules.update({f"{server}:{p}": "allow" for p in patterns})
+    return rules
+
+
 def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
     """pi-permission-system policy. The LAST matching rule wins, so broad rules come first and
     denies come last (dict insertion order is preserved in the JSON file).
@@ -337,6 +363,8 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         f"{agent}/pi-permissions.jsonc",
         f"{agent}/settings.json",
         f"{agent}/models.json",
+        f"{agent}/mcp.json",
+        f"{agent}/mcp-adapter.json",
         f"{agent}/extensions/*",
         f"{agent}/npm/*",
         "/opt/pps/*",
@@ -357,6 +385,8 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         "web_search": "allow",
         "web_fetch": "ask",
     }
+    for server, patterns in MCP_READ_TOOLS.items():
+        tools.update({f"mcp__{server}__{p}": "allow" for p in patterns})
     if restrict:  # path-scoped denies come after the broad "allow" so they win
         for p in PROTECTED_PATHS:
             for tool in ("read", "grep", "find"):
@@ -402,13 +432,7 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         "defaultPolicy": {"tools": "ask", "bash": "ask", "mcp": "ask", "skills": "allow", "special": "ask"},
         "tools": tools,
         "bash": bash,
-        "mcp": {
-            "*": "ask",
-            "homeassistant:get_*": "allow",
-            "homeassistant:list_*": "allow",
-            "homeassistant:search_*": "allow",
-            "homeassistant:domain_summary*": "allow",
-        },
+        "mcp": mcp_policy(),
         "skills": {"*": "allow"},
         "special": special,
     }
@@ -432,6 +456,10 @@ def update_settings(path: str | Path, provider: str, model: str) -> None:
     # pi-mcp-adapter replaces Pi's built-in MCP; switch the built-in off up front so Pi does not warn.
     extensions = {e for e in settings.get("extensions") or [] if isinstance(e, str)}
     settings["extensions"] = sorted(extensions | {"-builtin:mcp"})
+    # Pi's codemode tool lets scripts call the MCP tools without declaring each one to the model.
+    # Added, never removed: the adapter does not turn it on by itself.
+    default_tools = {t for t in settings.get("defaultTools") or [] if isinstance(t, str)}
+    settings["defaultTools"] = sorted(default_tools | {"+codemode"})
     # The bundled extensions must always be installed at the pinned versions, even for an old settings.json.
     # Packages: keep the user's own, but replace any stale pin of ours with the version in the image.
     seed = read_json(SEED_DIR / "settings.json", {})
@@ -452,7 +480,7 @@ def build_motd(
     models: dict[str, Json],
     provider: str,
     model: str,
-    enable_mcp: bool,
+    mcp_servers: list[str],
     key_is_set: Callable[[str], bool],
     web_provider: str,
 ) -> tuple[str, bool]:
@@ -489,9 +517,12 @@ def build_motd(
         lines.append(f"  [ok] web search: {web_provider} (fetching a URL always asks first)")
     else:
         lines.append(f"  [ ] web search: needs a key. Add {var} under builtin_api_keys (optional).")
-    lines.append(
-        "  [ok] Home Assistant tools (hass-mcp)" if enable_mcp else "  [ ] Home Assistant tools are off (enable_mcp)"
-    )
+    if not mcp_servers:
+        lines.append("  [ ] Home Assistant tools are off (enable_mcp)")
+    else:
+        lines.append(f"  [ok] Home Assistant MCP servers: {', '.join(mcp_servers)}")
+        if HA_MCP_SERVER not in mcp_servers:
+            lines.append("  [ ] ha-mcp (tools ha_*): set ha_mcp_url in the add-on options to add it.")
     lines += [
         "",
         "  Type  pi  to start."
@@ -500,6 +531,28 @@ def build_motd(
         "",
     ]
     return "\n".join(lines) + "\n", problems
+
+
+# --- MCP servers -------------------------------------------------------------------------------
+
+
+def build_mcp_servers(with_ha_mcp: bool, backup_dir: Path) -> dict[str, Json]:
+    """Entries for ~/.config/mcp/mcp.json. Secrets are ${VAR} references that the adapter resolves
+    from the environment when it connects, so the file holds none."""
+    servers: dict[str, Json] = {
+        HASS_MCP_SERVER: {
+            "command": "hass-mcp",
+            "env": {
+                "HA_URL": "http://supervisor/core",
+                "HA_TOKEN": "${SUPERVISOR_TOKEN}",
+                # Dashboard tools save a backup before every change; /root is ephemeral, /data is not.
+                "HASS_MCP_BACKUP_DIR": str(backup_dir),
+            },
+        }
+    }
+    if with_ha_mcp:
+        servers[HA_MCP_SERVER] = {"url": "${HA_MCP_URL}"}
+    return servers
 
 
 # --- main --------------------------------------------------------------------------------------
@@ -567,26 +620,20 @@ def main() -> None:
     write_json(PPS_DIR / "config.json", {"enabled": True, "yoloMode": False})
     exports["PI_PERMISSION_SYSTEM_CONFIG_PATH"] = str(PPS_DIR / "config.json")
 
-    # MCP (pi-mcp-adapter reads ~/.config/mcp/mcp.json). /root is ephemeral, so the Supervisor token
-    # is never persisted or backed up.
-    mcp_path = ROOT_HOME / ".config/mcp/mcp.json"
-    if enable_mcp:
-        write_json(
-            mcp_path,
-            {
-                "mcpServers": {
-                    "homeassistant": {
-                        "command": "hass-mcp",
-                        "env": {"HA_URL": "http://supervisor/core", "HA_TOKEN": os.environ.get("SUPERVISOR_TOKEN", "")},
-                    }
-                }
-            },
-            mode=0o600,
-        )
-        info("MCP: Home Assistant (hass-mcp) configured")
-    else:
-        write_json(mcp_path, {"mcpServers": {}})
-        info("MCP disabled")
+    # MCP: pi-mcp-adapter reads ~/.config/mcp/mcp.json. /root is ephemeral and the entries hold only
+    # ${SUPERVISOR_TOKEN} and ${HA_MCP_URL} references (the values are in the environment), so no secret
+    # is persisted or backed up. The user's per-server choices are written by the adapter to
+    # mcp-adapter.json files, which this script never touches.
+    ha_mcp_url = str(opt(opts, "ha_mcp_url")).strip()
+    if ha_mcp_url and not re.match(r"https?://[^\s/]+", ha_mcp_url):
+        warn("ha_mcp_url must start with http:// or https://; ha-mcp is not configured")
+        ha_mcp_url = ""
+    servers = build_mcp_servers(bool(ha_mcp_url), DATA_DIR / "dashboard-backups") if enable_mcp else {}
+    write_json(ROOT_HOME / ".config/mcp/mcp.json", {"mcpServers": servers}, mode=0o600)
+    mcp_servers = list(servers)
+    if ha_mcp_url and enable_mcp:
+        exports["HA_MCP_URL"] = ha_mcp_url
+    info(f"MCP servers: {', '.join(mcp_servers)}" if mcp_servers else "MCP disabled")
 
     if web_provider:
         exports["WEB_SEARCH_PROVIDER"] = web_provider
@@ -597,10 +644,11 @@ def main() -> None:
         models,
         provider,
         model,
-        enable_mcp,
+        mcp_servers,
         lambda var: bool(exports.get(var) or os.environ.get(var)),
         web_provider or "brave",
     )
+    ROOT_HOME.mkdir(parents=True, exist_ok=True)
     (ROOT_HOME / ".pi-agent-motd").write_text(motd)
     if problems:
         warn(f"Setup incomplete; the terminal shows what to do (see {ROOT_HOME}/.pi-agent-motd)")

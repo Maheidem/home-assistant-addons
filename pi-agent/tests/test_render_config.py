@@ -26,7 +26,7 @@ def env(tmp_path, monkeypatch):
     seed, defaults = tmp_path / "seed", tmp_path / "defaults"
     for pkg, ver in (
         ("pi-permission-system", "0.8.0"),
-        ("pi-mcp-adapter", "5.1.0"),
+        ("pi-mcp-adapter", "7.0.1"),
         ("@juicesharp/rpiv-web-tools", "2.12.0"),
     ):
         write(seed / "npm/node_modules" / pkg / "package.json", {"version": ver})
@@ -35,7 +35,7 @@ def env(tmp_path, monkeypatch):
         {
             "packages": [
                 "npm:pi-permission-system@0.8.0",
-                "npm:pi-mcp-adapter@5.1.0",
+                "npm:pi-mcp-adapter@7.0.1",
                 "npm:@juicesharp/rpiv-web-tools@2.12.0",
             ]
         },
@@ -320,9 +320,24 @@ def test_policy_addon_configs_ask_but_ha_config_free():
     )
 
 
-def test_policy_hass_mcp_reads_allowed_writes_ask():
-    m = rc.build_policy(True, Path("/x"))["mcp"]
-    assert m["*"] == "ask" and m["homeassistant:get_*"] == "allow"
+def test_policy_mcp_reads_allowed_writes_ask_for_both_servers():
+    pol = rc.build_policy(True, Path("/x"))
+    m, tools = pol["mcp"], pol["tools"]
+    assert m["*"] == "ask"
+    for rule in ("homeassistant:get_*", "homeassistant:system_overview", "ha:ha_get_*", "ha:ha_config_list_*", "ha:ha_eval_template"):
+        assert m[rule] == "allow"
+    # The same reads must also pass as nested tool calls (proxy and codemode run `mcp__<server>__<tool>`).
+    for rule in ("mcp__homeassistant__get_*", "mcp__ha__ha_get_*", "mcp__ha__ha_search*", "mcp__ha__ha_eval_template"):
+        assert tools[rule] == "allow"
+    # Write tools are not named by any allow rule.
+    allowed = [k for k, v in {**m, **tools}.items() if v == "allow" and ("ha" in k.split(":")[0] or "mcp__" in k)]
+    assert not any(w in k for k in allowed for w in ("ha_call_service", "ha_config_set", "ha_restart", "set_dashboard", "entity_action"))
+
+
+def test_policy_protects_mcp_control_files_from_writes():
+    tools = rc.build_policy(True, Path("/data/pi-agent"))["tools"]
+    for f in ("mcp.json", "mcp-adapter.json"):
+        assert tools[f"write:/data/pi-agent/{f}"] == "deny" and tools[f"edit:/data/pi-agent/{f}"] == "deny"
 
 
 # --- settings ----------------------------------------------------------------------------------
@@ -344,9 +359,17 @@ def test_update_settings_keeps_user_keys_and_replaces_stale_pins(env):
     assert data["theme"] == "mine"
     assert data["defaultProvider"] == "mistral" and "defaultModel" not in data
     assert data["extensions"] == ["-builtin:mcp", "x"]
+    assert data["defaultTools"] == ["+codemode"]
     assert "npm:pi-permission-system@0.8.0" in data["packages"]
     assert "npm:pi-permission-system@0.1.0" not in data["packages"]
     assert "npm:user-pkg@1.0.0" in data["packages"]
+
+
+def test_update_settings_adds_codemode_and_keeps_user_tools(env):
+    s = env / "settings.json"
+    write(s, {"defaultTools": ["+tool_search"]})
+    rc.update_settings(s, "", "")
+    assert json.loads(s.read_text())["defaultTools"] == ["+codemode", "+tool_search"]
 
 
 def test_update_settings_tolerates_non_string_entries(env):
@@ -356,7 +379,7 @@ def test_update_settings_tolerates_non_string_entries(env):
     data = json.loads(s.read_text())
     assert data["extensions"] == ["-builtin:mcp", "x"]
     assert {"source": "npm:mine"} in data["packages"]
-    assert "npm:pi-mcp-adapter@5.1.0" in data["packages"] and "npm:pi-mcp-adapter@1.0.0" not in data["packages"]
+    assert "npm:pi-mcp-adapter@7.0.1" in data["packages"] and "npm:pi-mcp-adapter@1.0.0" not in data["packages"]
 
 
 def test_update_settings_recovers_from_corrupt_file(env):
@@ -370,21 +393,21 @@ def test_update_settings_recovers_from_corrupt_file(env):
 
 
 def test_motd_nothing_configured_explains_what_to_do():
-    text, problems = rc.build_motd({}, {"providers": {}}, "", "", True, lambda v: False, "brave")
+    text, problems = rc.build_motd({}, {"providers": {}}, "", "", ["homeassistant"], lambda v: False, "brave")
     assert problems and "No model provider is set up yet" in text and "builtin_api_keys" in text
 
 
 def test_motd_all_good_and_web_key_hint():
     opts = {"builtin_api_keys": [{"env_var": "MISTRAL_API_KEY", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "mistral", "m", True, lambda v: False, "brave")
+    text, problems = rc.build_motd(opts, {"providers": {}}, "mistral", "m", ["homeassistant"], lambda v: False, "brave")
     assert not problems and "key for MISTRAL_API_KEY" in text and "BRAVE_SEARCH_API_KEY" in text
-    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", False, lambda v: True, "brave")
+    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", [], lambda v: True, "brave")
     assert "[ok] web search" in text and "Home Assistant tools are off" in text
 
 
 def test_motd_ignores_incomplete_builtin_entries():
     opts = {"builtin_api_keys": [{"env_var": "A_API_KEY", "api_key": ""}, {"env_var": "", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "", "", True, lambda v: False, "brave")
+    text, problems = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant"], lambda v: False, "brave")
     assert problems and "[ok] key for" not in text and "No model provider is set up yet" in text
 
 
@@ -397,7 +420,7 @@ def test_main_incomplete_builtin_entry_reports_no_provider(env, capsys):
 def test_motd_flags_provider_without_models():
     opts = {"custom_providers": [{"name": "aki"}]}
     text, problems = rc.build_motd(
-        opts, {"providers": {"aki": {"models": []}}}, "", "", True, lambda v: False, "searxng"
+        opts, {"providers": {"aki": {"models": []}}}, "", "", ["homeassistant"], lambda v: False, "searxng"
     )
     assert problems and "provider aki has no models" in text
     assert "[ok] web search: searxng" in text  # providers without a key never nag
@@ -433,14 +456,62 @@ def test_main_skips_incomplete_builtin_entries(env, capsys):
     assert "A_API_KEY" not in exports
 
 
-def test_main_mcp_token_file_private_and_removed_when_disabled(env, capsys):
-    run_main(env, {"enable_mcp": True}, capsys)
-    mcp = env / "root/.config/mcp/mcp.json"
+HA_URL = "http://10.0.0.5:9583/SECRETPATH"
+
+
+def mcp_file(env):
+    return env / "root/.config/mcp/mcp.json"
+
+
+def test_main_mcp_two_servers_without_secrets_on_disk(env, capsys):
+    exports, err = run_main(env, {"enable_mcp": True, "ha_mcp_url": HA_URL}, capsys)
+    mcp = mcp_file(env)
     assert (mcp.stat().st_mode & 0o777) == 0o600
-    assert json.loads(mcp.read_text())["mcpServers"]["homeassistant"]["env"]["HA_TOKEN"] == "sup-token"
-    run_main(env, {"enable_mcp": False}, capsys)
-    assert json.loads(mcp.read_text()) == {"mcpServers": {}}
-    assert "sup-token" not in mcp.read_text()
+    servers = json.loads(mcp.read_text())["mcpServers"]
+    assert servers["homeassistant"]["command"] == "hass-mcp"
+    assert servers["homeassistant"]["env"]["HA_TOKEN"] == "${SUPERVISOR_TOKEN}"
+    assert servers["homeassistant"]["env"]["HASS_MCP_BACKUP_DIR"] == str(env / "data/dashboard-backups")
+    assert servers["ha"] == {"url": "${HA_MCP_URL}"}
+    assert exports["HA_MCP_URL"] == HA_URL
+    # Neither the token nor the secret path reaches any file (also not under /root) or the log.
+    for f in env.rglob("*"):
+        if f.is_file() and f.name != "options.json":
+            assert "sup-token" not in f.read_text() and "SECRETPATH" not in f.read_text(), f
+    assert "SECRETPATH" not in err
+    assert "[ok] Home Assistant MCP servers: homeassistant, ha" in (env / "root/.pi-agent-motd").read_text()
+
+
+def test_main_mcp_without_ha_url_writes_only_hass_mcp(env, capsys):
+    exports, _ = run_main(env, {"enable_mcp": True}, capsys)
+    assert list(json.loads(mcp_file(env).read_text())["mcpServers"]) == ["homeassistant"]
+    assert "HA_MCP_URL" not in exports
+    assert "set ha_mcp_url" in (env / "root/.pi-agent-motd").read_text()
+
+
+def test_main_mcp_bad_ha_url_is_skipped_with_warning(env, capsys):
+    exports, err = run_main(env, {"ha_mcp_url": "192.168.1.1:9583/x"}, capsys)
+    assert "HA_MCP_URL" not in exports and "ha_mcp_url must start with http" in err
+    assert list(json.loads(mcp_file(env).read_text())["mcpServers"]) == ["homeassistant"]
+
+
+def test_main_mcp_restart_rebuilds_file_and_never_touches_user_choice_files(env, capsys):
+    run_main(env, {"ha_mcp_url": HA_URL}, capsys)
+    # The adapter keeps the user's choices (disabled server, direct tools) in mcp-adapter.json files.
+    choices = {"mcpServers": {"homeassistant": {"disabled": True}, "ha": {"directTools": True}}}
+    user_files = [env / "data/pi-agent/mcp-adapter.json", env / "homeassistant/.pi/mcp-adapter.json"]
+    for f in user_files:
+        write(f, choices)
+    write(mcp_file(env), {"mcpServers": {"homeassistant": {"command": "stale"}}})  # a stale generated file
+    run_main(env, {"ha_mcp_url": HA_URL}, capsys)
+    assert json.loads(mcp_file(env).read_text())["mcpServers"]["homeassistant"]["command"] == "hass-mcp"
+    assert all(json.loads(f.read_text()) == choices for f in user_files)
+
+
+def test_main_mcp_disabled_writes_no_servers_and_no_ha_url(env, capsys):
+    run_main(env, {"ha_mcp_url": HA_URL}, capsys)
+    exports, _ = run_main(env, {"enable_mcp": False, "ha_mcp_url": HA_URL}, capsys)
+    assert json.loads(mcp_file(env).read_text()) == {"mcpServers": {}}
+    assert "HA_MCP_URL" not in exports
 
 
 def test_main_api_key_not_written_to_models_json(env, capsys):
