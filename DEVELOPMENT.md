@@ -4,6 +4,7 @@ Local development and testing for the add-ons in this repo.
 
 - **Claude Terminal** — sections below prefixed with `build-addon`, `run-addon`, etc.
 - **OpenCode** — see [OpenCode local dev](#opencode-local-dev) at the bottom.
+- **Pi Agent** — release with the skill `.claude/skills/addon-release/SKILL.md`. Test with `scripts/addon-smoke.sh pi-agent` (Docker or Colima, host arch and amd64). The sections below do not describe Pi Agent.
 
 ## Prerequisites
 
@@ -25,7 +26,7 @@ test-endpoint        # curl localhost:7681
 
 The aliases live in `flake.nix`. `build-addon` uses `ghcr.io/home-assistant/amd64-base-debian:bookworm` as the build base; the `-arm64` variants use `aarch64-base-debian:bookworm`.
 
-> **Apple Silicon:** `amd64` cannot be built here under QEMU — the Bun installer crashes with `MemoryExhaustion` under emulation. Use `build-addon-arm64` / `run-addon-arm64` (native arm64) and leave amd64 builds to CI or an amd64 host.
+> **Apple Silicon:** `amd64` cannot be built here under QEMU for `claude-terminal` — the Bun installer crashes with `MemoryExhaustion` under emulation. (The `pi-agent` image has no Bun and is built for amd64 by `scripts/addon-smoke.sh`.) Use `build-addon-arm64` / `run-addon-arm64` (native arm64) and leave amd64 builds to CI or an amd64 host.
 
 ## Quick start without Nix
 
@@ -147,6 +148,8 @@ podman logs -f claude-terminal-test
 2. Add an entry to `claude-terminal/CHANGELOG.md`
 3. Verify the smoke checklist above on local podman
 4. Commit + tag + push. HA add-on store picks up the new version on its next refresh.
+
+This flow is for `claude-terminal`. For `pi-agent` use the skill `addon-release` (backup before update, tag `pi-agent-v<version>`, rollback). Tags `v2.x` belong to `claude-terminal`.
 
 ---
 
