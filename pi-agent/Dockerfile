@@ -23,13 +23,12 @@ RUN A="${TARGETARCH:-$(apk --print-arch)}"; \
         "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.${TTYD_ARCH}" -o /usr/bin/ttyd && \
     chmod +x /usr/bin/ttyd
 
-# Pi + MCP adapter. The adapter is installed into a seed dir and copied to the
-# persistent agent dir on first start (see run.sh).
+# Pi and its extensions (MCP is built into Pi). The extensions are installed into a seed dir and copied
+# to the persistent agent dir on first start (see render_config.py).
 ARG PI_VERSION=1.8.0
 ENV PI_SEED_DIR=/opt/pi-seed
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION} \
     && mkdir -p ${PI_SEED_DIR} \
-    && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-mcp-adapter@7.0.1 \
     && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-permission-system@0.8.0 \
     && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:@juicesharp/rpiv-web-tools@2.12.0 \
     && pi --version
@@ -53,7 +52,7 @@ COPY rootfs/etc/nginx/pi-agent.conf /etc/nginx/pi-agent.conf
 COPY rootfs/usr/local/lib/pi-agent/ /usr/local/lib/pi-agent/
 COPY run.sh /usr/local/bin/run.sh
 COPY rootfs/usr/local/bin/ /usr/local/bin/
-RUN chmod +x /usr/local/bin/run.sh /usr/local/bin/ha-safe-write /usr/local/bin/ha-reload /usr/local/bin/ha-restore
+RUN chmod +x /usr/local/bin/run.sh /usr/local/bin/ha-safe-write /usr/local/bin/hass-mcp-run /usr/local/bin/ha-reload /usr/local/bin/ha-restore
 
 WORKDIR /homeassistant
 

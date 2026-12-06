@@ -44,13 +44,11 @@ Extra provider settings can go in `/config/models.override.json` (merged over th
 
 - `ha_mcp_url`: install and start the **Home Assistant MCP Server** app first. Copy its URL, with the secret path, from the app's Log tab:
   `http://<home assistant IP>:9583/<secret_path>`. Empty means the `ha` server is not added.
-- The URL and the Supervisor token are not written to `/data`. The generated file `/root/.config/mcp/mcp.json` (rebuilt at each start) holds the references `${HA_MCP_URL}` and `${SUPERVISOR_TOKEN}` only.
-- In Pi, `/mcp` opens the adapter panel: disable a server (`ctrl+d`), switch tools between direct and proxy, reconnect.
-  Press `ctrl+s` to save. The adapter writes the choices to two files that survive a restart:
-  `disabled` goes to `<working directory>/.pi/mcp-adapter.json` (default `/homeassistant/.pi/mcp-adapter.json`, inside your Home Assistant config folder);
-  direct tools go to `/data/pi-agent/mcp-adapter.json`. Delete the files to reset the choices.
-- Codemode is on: each start adds `+codemode` to `defaultTools` again, so removing it by hand does not last. A script reaches the tools as `tools.mcp__ha__<tool>`.
-- Read-only tools run without a question. All other tools ask first.
+- Pi 1.8.0 has MCP built in (no extension). Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of its two servers there (`command` and `env`, or `url`). It removes an entry when its option is off. It keeps every other key, and every server you add yourself.
+- Secrets: `/data/pi-agent/mcp.json` holds the `ha_mcp_url` value as a literal `url`, because Pi does not expand variables there. The file has mode 0600. The agent cannot read or write it. The add-on options already hold the same value, so the file stays in backups. Your choices live in the same file, so they stay too. The Supervisor token is in no file: the wrapper `hass-mcp-run` reads it from the environment.
+- Disable a server: in Pi type `/mcp`, select the server, select **Disable**. Select **Enable** to turn it on again. Pi saves `"enabled": false` for the server in `mcp.json`. Use **Disable**, not **Disable in this project**: the project choice goes to a file in your working directory.
+- Code mode is the default way Pi reaches MCP tools: the model calls the `codemode` tool and a script calls `tools.mcp__<server>__<tool>`. To set it: `/mcp`, select the server, select **Exposure**, select `codemode`. Pi saves other values (`direct`, `deferred`, `hidden`) as `"exposure"` in `mcp.json`. `codemode` is the default, so Pi removes the key. Pi turns the `codemode` tool on by itself.
+- Read-only tools run without a question. All other tools ask first, also when a `codemode` script calls them. The `codemode` tool itself asks once per script.
 - hass-mcp saves a copy of a dashboard before each change in `/data/dashboard-backups`.
 
 ## Safety: it asks first

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts hass-mcp for Pi's built-in MCP. The Supervisor token comes from the environment of this
+# process, so it is not written to any file.
+export HA_URL=http://supervisor/core HA_TOKEN="$SUPERVISOR_TOKEN"
+exec hass-mcp "$@"

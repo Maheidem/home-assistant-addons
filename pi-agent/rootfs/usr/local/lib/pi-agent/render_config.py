@@ -5,11 +5,10 @@ Called by run.sh on every start. Writes the generated files and prints `export N
 lines on stdout for run.sh to eval; all log output goes to stderr.
 
 Ownership model:
-  - models.json, pi-permissions.jsonc, ~/.config/mcp/mcp.json (the MCP servers), defaults in settings.json
-      -> regenerated each start
-  - <agent dir>/mcp-adapter.json and <working dir>/.pi/mcp-adapter.json (per-server choices made in Pi's
-    /mcp panel: disabled, direct tools, lifecycle) -> written by the adapter, never touched here,
-    so the choices survive a restart
+  - models.json, pi-permissions.jsonc, defaults in settings.json -> regenerated each start
+  - <agent dir>/mcp.json (Pi's built-in MCP) -> merged each start: only the connection keys of our two
+    servers are rewritten; the choices made in Pi's /mcp panel (enabled, exposure, toolExposure) and the
+    servers the user added stay
   - AGENTS.md, skills, packages the user installed                          -> seeded once, never overwritten
   - /config/models.override.json, /config/pi-permissions.override.json
       -> optional, deep-merged over the generated files
@@ -66,10 +65,13 @@ ROOT_HOME = Path(os.environ.get("ROOT_HOME", "/root"))
 PPS_DIR = Path(os.environ.get("PPS_DIR", "/opt/pps"))
 
 # Extensions bundled in the image; re-synced from the seed when their version changes.
-PINNED_PACKAGES = ["pi-permission-system", "pi-mcp-adapter", "@juicesharp/rpiv-web-tools"]
+PINNED_PACKAGES = ["pi-permission-system", "@juicesharp/rpiv-web-tools"]
+# Bundled until 0.2.1, now replaced by Pi's built-in MCP. Removed from the package list of an upgraded install.
+LEGACY_PACKAGES = ["pi-mcp-adapter"]
 
-# MCP server names. The generated entries hold only ${VAR} references, so no secret is written to /data
-# (the adapter may copy an entry into its persistent mcp-adapter.json when the user changes a setting).
+# MCP server names (keys in <agent dir>/mcp.json). The Supervisor token is never written: the wrapper
+# hass-mcp-run reads it from the environment. The ha-mcp URL holds a secret path, so it is a literal
+# `url` (Pi does not expand variables there); the file is mode 0600 and protected from the agent.
 HASS_MCP_SERVER = "homeassistant"  # small fallback set (hass-mcp, runs in this container)
 HA_MCP_SERVER = "ha"  # main set (ha-mcp, in the user's own Home Assistant MCP Server app; tools ha_*)
 
@@ -97,7 +99,7 @@ PROTECTED_PATHS = [
     "*.pem",
     "/data/options.json",
     "/data/pi-agent/auth.json",
-    "/root/.config/mcp/*",
+    "/data/pi-agent/mcp.json",
     "/proc/*/environ",
     "/addon_configs/*/secrets*",
     "*.env",
@@ -253,6 +255,10 @@ def seed_agent_dir(agent_dir: Path) -> None:
             copy_overwrite(SEED_DIR / "npm", agent_dir / "npm")
         except OSError as e:
             raise Fatal(f"could not update the bundled extensions: {e}") from e
+    # Upgrade from 0.2.1: the adapter is gone. Remove its files (the pinned package and its tool cache).
+    for legacy in LEGACY_PACKAGES:
+        shutil.rmtree(agent_dir / "npm/node_modules" / legacy, ignore_errors=True)
+    (agent_dir / "mcp-cache.json").unlink(missing_ok=True)
     # Fail closed: without the permission extension the safety model does not exist.
     if not (agent_dir / "npm/node_modules/pi-permission-system").is_dir():
         raise Fatal("permission extension is not installed; refusing to start without it")
@@ -335,21 +341,13 @@ def build_models(opts: dict[str, Json], discover: Discoverer = discover_models) 
 # --- permission policy -------------------------------------------------------------------------
 
 
-# Read-only tool names. Everything else asks. Two forms are needed: the adapter's `mcp` proxy tool is
-# matched by `mcp` rules ("<server>:<tool>"); every MCP call also runs as a nested Pi tool call named
-# `mcp__<server>__<tool>` (also from a codemode script) and is matched by `tools` rules.
+# Read-only tool names. Everything else asks. Pi's built-in MCP registers each tool as
+# `mcp__<server>__<tool>`; a call from the model or from a codemode script runs through the tool pipeline
+# under that name and is matched by the `tools` rules.
 MCP_READ_TOOLS = {
     HASS_MCP_SERVER: ["get_*", "list_*", "search_*", "domain_summary*", "system_overview"],
     HA_MCP_SERVER: ["ha_get_*", "ha_search*", "ha_list_*", "ha_config_get_*", "ha_config_list_*", "ha_eval_template"],
 }
-
-
-def mcp_policy() -> dict[str, str]:
-    """`mcp` rules: ask for everything, allow the read-only tools of both servers."""
-    rules = {"*": "ask"}
-    for server, patterns in MCP_READ_TOOLS.items():
-        rules.update({f"{server}:{p}": "allow" for p in patterns})
-    return rules
 
 
 def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
@@ -364,7 +362,6 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         f"{agent}/settings.json",
         f"{agent}/models.json",
         f"{agent}/mcp.json",
-        f"{agent}/mcp-adapter.json",
         f"{agent}/extensions/*",
         f"{agent}/npm/*",
         "/opt/pps/*",
@@ -384,6 +381,8 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         # Searching is allowed; fetching always asks (a URL can carry data out or point at internal hosts).
         "web_search": "allow",
         "web_fetch": "ask",
+        # The script itself is not read-only; each MCP call it makes is checked on its own (rules below).
+        "codemode": "ask",
     }
     for server, patterns in MCP_READ_TOOLS.items():
         tools.update({f"mcp__{server}__{p}": "allow" for p in patterns})
@@ -410,6 +409,7 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
                 "*/.storage/*": "deny",
                 "*/.cloud/*": "deny",
                 "*/data/options.json*": "deny",
+                "*/pi-agent/mcp.json*": "deny",
                 "*/proc/*/environ*": "deny",
             }
         )
@@ -429,16 +429,32 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         special[f"external_directory:{p}"] = "deny"
 
     return {
-        "defaultPolicy": {"tools": "ask", "bash": "ask", "mcp": "ask", "skills": "allow", "special": "ask"},
+        "defaultPolicy": {"tools": "ask", "bash": "ask", "skills": "allow", "special": "ask"},
         "tools": tools,
         "bash": bash,
-        "mcp": mcp_policy(),
         "skills": {"*": "allow"},
         "special": special,
     }
 
 
 # --- settings.json -----------------------------------------------------------------------------
+
+
+def drop_entry(settings: dict[str, Json], key: str, entry: str) -> None:
+    """Remove one exact entry from a list setting; drop the key when the list becomes empty."""
+    if key not in settings:
+        return
+    rest = [e for e in settings[key] if e != entry] if isinstance(settings[key], list) else settings[key]
+    if rest:
+        settings[key] = rest
+    else:
+        del settings[key]
+
+
+def package_source(entry: Json) -> str:
+    """Source string of a `packages` entry, which Pi allows as a string or as {"source": ...}."""
+    source = entry.get("source") if isinstance(entry, dict) else entry
+    return source if isinstance(source, str) else ""
 
 
 def update_settings(path: str | Path, provider: str, model: str) -> None:
@@ -453,19 +469,15 @@ def update_settings(path: str | Path, provider: str, model: str) -> None:
             settings[key] = value
         else:
             settings.pop(key, None)
-    # pi-mcp-adapter replaces Pi's built-in MCP; switch the built-in off up front so Pi does not warn.
-    extensions = {e for e in settings.get("extensions") or [] if isinstance(e, str)}
-    settings["extensions"] = sorted(extensions | {"-builtin:mcp"})
-    # Pi's codemode tool lets scripts call the MCP tools without declaring each one to the model.
-    # Added, never removed: the adapter does not turn it on by itself.
-    default_tools = {t for t in settings.get("defaultTools") or [] if isinstance(t, str)}
-    settings["defaultTools"] = sorted(default_tools | {"+codemode"})
+    # 0.2.1 switched Pi's built-in MCP off and forced codemode. Undo exactly those two entries.
+    drop_entry(settings, "extensions", "-builtin:mcp")
+    drop_entry(settings, "defaultTools", "+codemode")
     # The bundled extensions must always be installed at the pinned versions, even for an old settings.json.
     # Packages: keep the user's own, but replace any stale pin of ours with the version in the image.
     seed = read_json(SEED_DIR / "settings.json", {})
     if seed.get("packages"):
-        pinned_prefixes = tuple(f"npm:{p}" for p in PINNED_PACKAGES)
-        kept = [p for p in settings.get("packages") or [] if not (isinstance(p, str) and p.startswith(pinned_prefixes))]
+        stale = tuple(f"npm:{p}" for p in PINNED_PACKAGES + LEGACY_PACKAGES)
+        kept = [p for p in settings.get("packages") or [] if not package_source(p).startswith(stale)]
         # Object-form entries ({"source": ...}) are kept as written; only plain strings can be de-duplicated.
         strings = sorted({p for p in kept if isinstance(p, str)} | set(seed["packages"]))
         settings["packages"] = strings + [p for p in kept if not isinstance(p, str)]
@@ -536,23 +548,42 @@ def build_motd(
 # --- MCP servers -------------------------------------------------------------------------------
 
 
-def build_mcp_servers(with_ha_mcp: bool, backup_dir: Path) -> dict[str, Json]:
-    """Entries for ~/.config/mcp/mcp.json. Secrets are ${VAR} references that the adapter resolves
-    from the environment when it connects, so the file holds none."""
+# Keys that say how to reach a server. They are rebuilt at each start. Every other key of an entry
+# (enabled, exposure, toolExposure, description, ...) belongs to the user and is kept.
+MCP_CONNECTION_KEYS = ("command", "args", "env", "cwd", "url", "headers", "type")
+
+
+def build_mcp_servers(ha_mcp_url: str, backup_dir: Path) -> dict[str, Json]:
+    """Connection keys of our servers. The Supervisor token is not here: the wrapper hass-mcp-run
+    takes it from the environment. An empty `ha_mcp_url` leaves the `ha` server out."""
     servers: dict[str, Json] = {
-        HASS_MCP_SERVER: {
-            "command": "hass-mcp",
-            "env": {
-                "HA_URL": "http://supervisor/core",
-                "HA_TOKEN": "${SUPERVISOR_TOKEN}",
-                # Dashboard tools save a backup before every change; /root is ephemeral, /data is not.
-                "HASS_MCP_BACKUP_DIR": str(backup_dir),
-            },
-        }
+        # Dashboard tools save a backup before every change; /root is ephemeral, /data is not.
+        HASS_MCP_SERVER: {"command": "hass-mcp-run", "env": {"HASS_MCP_BACKUP_DIR": str(backup_dir)}}
     }
-    if with_ha_mcp:
-        servers[HA_MCP_SERVER] = {"url": "${HA_MCP_URL}"}
+    if ha_mcp_url:
+        servers[HA_MCP_SERVER] = {"url": ha_mcp_url}
     return servers
+
+
+def merge_mcp_file(path: Path, ours: dict[str, Json]) -> None:
+    """Update <agent dir>/mcp.json. For each of our two servers: rewrite the connection keys, keep the
+    user's other keys, or remove the entry when it is not in `ours`. Other servers are not touched."""
+    current = read_json(path, None)
+    valid = isinstance(current, dict) and isinstance(current.get("mcpServers", {}), dict)
+    if path.exists() and not valid:
+        warn(f"{path} is not a valid MCP file; it is kept as {path.name}.bad and a new one is written")
+        os.replace(path, path.with_name(path.name + ".bad"))
+        current = None
+    data: dict[str, Json] = current or {}
+    servers: dict[str, Json] = data.setdefault("mcpServers", {})
+    for name in (HASS_MCP_SERVER, HA_MCP_SERVER):
+        if name not in ours:
+            servers.pop(name, None)
+            continue
+        old = servers.get(name)
+        kept = {k: v for k, v in old.items() if k not in MCP_CONNECTION_KEYS} if isinstance(old, dict) else {}
+        servers[name] = {**ours[name], **kept}
+    write_json(path, data, mode=0o600)
 
 
 # --- main --------------------------------------------------------------------------------------
@@ -620,19 +651,15 @@ def main() -> None:
     write_json(PPS_DIR / "config.json", {"enabled": True, "yoloMode": False})
     exports["PI_PERMISSION_SYSTEM_CONFIG_PATH"] = str(PPS_DIR / "config.json")
 
-    # MCP: pi-mcp-adapter reads ~/.config/mcp/mcp.json. /root is ephemeral and the entries hold only
-    # ${SUPERVISOR_TOKEN} and ${HA_MCP_URL} references (the values are in the environment), so no secret
-    # is persisted or backed up. The user's per-server choices are written by the adapter to
-    # mcp-adapter.json files, which this script never touches.
+    # MCP: Pi's built-in MCP reads <agent dir>/mcp.json, and Pi's /mcp panel saves the user's choices there.
+    # Only the connection keys of our two servers are rewritten (see merge_mcp_file).
     ha_mcp_url = str(opt(opts, "ha_mcp_url")).strip()
     if ha_mcp_url and not re.match(r"https?://[^\s/]+", ha_mcp_url):
         warn("ha_mcp_url must start with http:// or https://; ha-mcp is not configured")
         ha_mcp_url = ""
-    servers = build_mcp_servers(bool(ha_mcp_url), DATA_DIR / "dashboard-backups") if enable_mcp else {}
-    write_json(ROOT_HOME / ".config/mcp/mcp.json", {"mcpServers": servers}, mode=0o600)
+    servers = build_mcp_servers(ha_mcp_url, DATA_DIR / "dashboard-backups") if enable_mcp else {}
+    merge_mcp_file(agent_dir / "mcp.json", servers)
     mcp_servers = list(servers)
-    if ha_mcp_url and enable_mcp:
-        exports["HA_MCP_URL"] = ha_mcp_url
     info(f"MCP servers: {', '.join(mcp_servers)}" if mcp_servers else "MCP disabled")
 
     if web_provider:

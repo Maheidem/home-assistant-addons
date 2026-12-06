@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+- pi-mcp-adapter is removed. Pi 1.8.0 has MCP built in, and the add-on uses it. `/mcp` is now Pi's own panel (see the README section "Home Assistant MCP servers").
+- Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of `homeassistant` and `ha` there, and removes them when `enable_mcp` is off (`ha` also when `ha_mcp_url` is empty). Your choices (enabled, exposure) and servers you add stay. The file holds the `ha_mcp_url` value as a literal `url` (mode 0600, the agent cannot read it). The Supervisor token is in no file: the new wrapper `hass-mcp-run` reads it from the environment.
+- `/root/.config/mcp/mcp.json` is no longer written. The add-on no longer sets `-builtin:mcp` and `+codemode`. On upgrade it removes exactly these two entries and the adapter package from `settings.json`, and it deletes the adapter folder and `/data/pi-agent/mcp-cache.json`.
+- Upgrade note: the adapter files `/data/pi-agent/mcp-adapter.json` and `/homeassistant/.pi/mcp-adapter.json` stay where they are and nothing reads them. Your old adapter choices (disabled server, direct tools) do not carry over: set them again in `/mcp`. Delete the two files if you want.
+- Permission policy: the `mcp` rules of the adapter are gone. The read-only rules for `mcp__<server>__<tool>` stay. `codemode` asks. `/data/pi-agent/mcp.json` is protected like the other secret files.
+
 ## 0.2.1
 - hass-mcp updated from 0.2.0 to 0.6.3. It adds dashboard, history range and statistics tools. It runs on a Python 3.13 that uv installs.
 - New option `ha_mcp_url`: adds the `ha` MCP server (ha-mcp, tools `ha_*`) from your Home Assistant MCP Server app, by Streamable HTTP. `enable_mcp` stays the master switch for both servers.

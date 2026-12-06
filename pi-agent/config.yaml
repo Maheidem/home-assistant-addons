@@ -1,6 +1,6 @@
 name: Pi Agent
 description: Pi coding agent in Home Assistant, using any token-based model (Mistral, AKI.IO, OpenAI-compatible, ...)
-version: "0.2.1"
+version: "0.2.2"
 slug: pi_agent
 url: https://github.com/Maheidem/home-assistant-addons
 arch:

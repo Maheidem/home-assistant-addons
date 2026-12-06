@@ -37,7 +37,7 @@ Rules for `ha`:
 5. Read state and logs with `ha_get_state`, `ha_get_history`, `ha_get_logs`. Do not fetch the web UI.
 
 If `ha` is missing or disabled, use `homeassistant`. If both are missing, use the `ha` command and the helpers below.
-A `codemode` script reaches the tools as `tools.mcp__ha__<tool>`.
+MCP tools are called from a `codemode` script (the default) as `tools.mcp__ha__<tool>`. Find them with `searchTools()`.
 
 ## Web and network access
 
