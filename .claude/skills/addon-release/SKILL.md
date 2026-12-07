@@ -117,6 +117,7 @@ Warning: restore replaces `/data` and `/config` of the app with the backup state
 - The first three runs (0.2.0 to 0.2.2) made no backup. Stage 5 now requires a backup. Stage 4 requires a tag.
 - An update does not refresh `AGENTS.md` and the skill. Use the `cp -b` step in stage 8.
 - The script checks amd64 emulation before the amd64 build.
+- After an update through the tool, the `update.*` entity in Home Assistant can show the old version for some minutes. A click on Update there gives "No update available". Trust `ha_get_app`. Tell the owner in the release report.
 
 ## Improve
 
