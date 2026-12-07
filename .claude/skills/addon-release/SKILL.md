@@ -25,7 +25,7 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 - Home Assistant VM: `192.168.31.114`, amd64. This Mac is aarch64. SSH: `maheidem@192.168.31.114` (lands in the SSH app; `sudo -n` works).
 - Home Assistant sees a new version when `version` in `pi-agent/config.yaml` changes on the pushed `main`. The app has no `image` key, so the Supervisor builds it on the VM at update time.
 - State: `/data/pi-agent` in the container; on the VM `/addon_configs/bc0f56d7_pi_agent/` holds `models.override.json` and similar user files.
-- Copied once, not refreshed by an update: `AGENTS.md` and the `home-assistant-config` skill in `/data/pi-agent`.
+- Copied once, not refreshed by an update: `AGENTS.md` and the `home-assistant-config` skill in `/data/pi-agent`. Since 2026-12-07 the owner's install keeps its own `AGENTS.md` text in `/config/AGENTS.live.md` (host: `/addon_configs/bc0f56d7_pi_agent/AGENTS.live.md`).
 - Tag convention: `pi-agent-v<version>`, for example `pi-agent-v0.2.3`. Existing tags `v2.x` belong to claude-terminal.
 
 ## Stages
@@ -72,7 +72,9 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 
 ### 8. Owner's manual check
 The owner types in the app terminal, in this order:
-1. Refresh the defaults, only when the release changed them (README keeps old files as `*~`): `cp -b /opt/defaults/AGENTS.md /data/pi-agent/AGENTS.md && cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
+1. Refresh the active files (`cp -b` keeps old files as `*~`):
+   - `AGENTS.md`: only when the release or the owner changed that text. On this install use the live file: `cp -b /config/AGENTS.live.md /data/pi-agent/AGENTS.md`. Never give the owner `cp -b /opt/defaults/AGENTS.md ...`: it replaces his text with the public default. When a release changes the public default `AGENTS.md`, tell the owner what changed. He decides to bring it into his live file.
+   - Skill file: only when the release changed it: `cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
 2. `pi --list-models`: the real provider and model show.
 3. `pi`, then `/mcp`: `homeassistant` and `ha` show and connect.
    Since 0.2.4: `firecrawl` shows `needs sign-in` until the owner runs `pi mcp login firecrawl` (open the printed address, sign in, paste the failed `127.0.0.1` callback address into the terminal). Then `/mcp` shows it connected with its tools. This sign-in is a manual check: tests use a dummy address and never sign in. The server ends the sign-in after 7 days.
@@ -116,7 +118,7 @@ Warning: restore replaces `/data` and `/config` of the app with the backup state
 - From the host, nginx answers 403 by design (it allows only 127.0.0.1 and 172.30.32.2). The script curls inside the container.
 - `docker exec` does not carry the env that `run.sh` exports. Give `PI_CODING_AGENT_DIR=/data/pi-agent` with `-e`.
 - The first three runs (0.2.0 to 0.2.2) made no backup. Stage 5 now requires a backup. Stage 4 requires a tag.
-- An update does not refresh `AGENTS.md` and the skill. Use the `cp -b` step in stage 8.
+- An update does not refresh `AGENTS.md` and the skill. Use the `cp -b` steps in stage 8 (live file for `AGENTS.md`).
 - The script checks amd64 emulation before the amd64 build.
 - After an update through the tool, the `update.*` entity in Home Assistant can show the old version for some minutes. A click on Update there gives "No update available". Trust `ha_get_app`. Tell the owner in the release report.
 
