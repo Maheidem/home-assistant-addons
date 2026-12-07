@@ -37,3 +37,17 @@ If the `ha` server is missing, use the `homeassistant` server (hass-mcp). Its da
 - One change at a time. Verify before the next.
 - Use `!secret name`; never write a secret value into a file or a tool call.
 - If a tool or helper refuses, tell the user. Do not write around it.
+
+## Read Home Assistant logs
+```bash
+ha core logs 2>&1 | tail -100
+ha core logs 2>&1 | grep -iE "(error|exception)"
+tail -100 /homeassistant/home-assistant.log
+```
+`_LOGGER.debug()` output shows only when the level is set in `configuration.yaml` (save it with `ha-safe-write`):
+```yaml
+logger:
+  default: info
+  logs:
+    custom_components.YOUR_INTEGRATION: debug
+```

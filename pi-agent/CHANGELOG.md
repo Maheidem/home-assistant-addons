@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+- The default `AGENTS.md` is rewritten and shorter. One table names the MCP servers `ha`, `homeassistant` and `firecrawl`. It lists the paths, the rules for Home Assistant changes and the permissions.
+- The log commands (`ha core logs`) and the `logger:` example move from `AGENTS.md` to the skill `home-assistant-config`.
+- An existing install keeps its own `AGENTS.md`. To use the new default, run the `cp -b` command of the README section "Providers". The skill file needs the same command.
+
 ## 0.2.4
 - Web search: the extension `rpiv-web-tools` (tools `web_search`, `web_fetch`) and the option `web_search_provider` are removed. On upgrade the add-on removes the package entry from `settings.json` and the package folder in `/data/pi-agent/npm` at the next start. The Supervisor drops the old option from your stored options (it logs a warning "Option 'web_search_provider' does not exist in the schema"); the start is not affected.
 - New option `firecrawl_mcp_url` (optional, no default): the address of your Firecrawl MCP server. When it is set and `enable_mcp` is on, the add-on adds the MCP server `firecrawl` to `/data/pi-agent/mcp.json` (`url` and `oauth: {"clientRegistration": "dcr"}`), by the same merge rules as `homeassistant` and `ha`: it rebuilds `url` and `oauth` and keeps your choices (`enabled`, `exposure`). It removes the entry when the option is empty. The start log line `MCP servers:` names it.
