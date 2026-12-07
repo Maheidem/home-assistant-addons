@@ -75,6 +75,7 @@ The owner types in the app terminal, in this order:
 1. Refresh the defaults, only when the release changed them (README keeps old files as `*~`): `cp -b /opt/defaults/AGENTS.md /data/pi-agent/AGENTS.md && cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
 2. `pi --list-models`: the real provider and model show.
 3. `pi`, then `/mcp`: `homeassistant` and `ha` show and connect.
+4. Only for a release that changes the terminal page (touch scroll since 0.2.3): on the phone, swipe one finger at the shell prompt and inside `pi` (type `/hotkeys` for a long text). The text must scroll. The Mac proof uses Chromium, not the Android WebView.
 Until the owner reports the result, write "manual check not done" in the report.
 
 ### 9. Docs to update
@@ -110,6 +111,7 @@ Warning: restore replaces `/data` and `/config` of the app with the backup state
 - Full disk stops every shell call (ENOSPC). The script checks `df`. Free space first: `docker builder prune` or remove old images.
 - The HA base image sets `UV_EXTRA_INDEX_URL` to a musl wheel index with old packages. The Dockerfile clears it for the hass-mcp install. Keep that.
 - Colima can see only folders under `$HOME`, not `/private/tmp`. The script uses `~/.addon-smoke.*`.
+- The terminal page gets its touch script from nginx `sub_filter` (needs `proxy_set_header Accept-Encoding ""`). The script tag URL must stay relative: ingress adds a path prefix. A browser on the host can reach nginx only through a test-only extra nginx in the container (the shipped file allows 127.0.0.1 only).
 - From the host, nginx answers 403 by design (it allows only 127.0.0.1 and 172.30.32.2). The script curls inside the container.
 - `docker exec` does not carry the env that `run.sh` exports. Give `PI_CODING_AGENT_DIR=/data/pi-agent` with `-e`.
 - The first three runs (0.2.0 to 0.2.2) made no backup. Stage 5 now requires a backup. Stage 4 requires a tag.

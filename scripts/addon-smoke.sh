@@ -93,6 +93,12 @@ pi_start_log_ok() {
   done
 }
 pi_nginx_ok() { local c; c=$(dx "$1" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/); [ "$c" = 200 ] || { echo "nginx answered $c"; return 1; }; }
+pi_touch_script_ok() { # the page holds the relative script tag, and the script URL answers 200 with the JS
+  local page code
+  page=$(dx "$1" curl -s -m 10 http://127.0.0.1:7681/); [[ $page == *'<script src="pi-touch-scroll.js"></script></body>'* ]] || { echo "script tag not in the page"; return 1; }
+  code=$(dx "$1" curl -s -m 10 -o /tmp/ts.js -w '%{http_code}' http://127.0.0.1:7681/pi-touch-scroll.js); [ "$code" = 200 ] || { echo "script URL answered $code"; return 1; }
+  dx "$1" grep -q 'WheelEvent' /tmp/ts.js || { echo "script content is not the touch script"; return 1; }
+}
 pi_files_ok() {
   local f
   for f in models.json settings.json pi-permissions.jsonc mcp.json; do dx "$1" sh -c "[ -s /data/pi-agent/$f ]" || { echo "missing $f"; return 1; }; done
@@ -136,6 +142,7 @@ run_arch() {
     chk "[$arch] pi-agent: pi --version = $PI_EXPECT" pi_version_ok "$c"
     chk "[$arch] pi-agent: start log lines" pi_start_log_ok "$c"
     chk "[$arch] pi-agent: nginx answers 200 inside" pi_nginx_ok "$c"
+    chk "[$arch] pi-agent: page holds the touch-scroll script, URL answers 200" pi_touch_script_ok "$c"
     chk "[$arch] pi-agent: generated files, mcp.json mode 600" pi_files_ok "$c"
     chk "[$arch] pi-agent: Supervisor token in no file" pi_no_token_ok "$c"
     chk "[$arch] pi-agent: pi --list-models shows the dummy model" pi_models_ok "$c"

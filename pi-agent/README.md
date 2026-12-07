@@ -68,6 +68,7 @@ Set `web_search_provider` (e.g. `brave`) and add its key as a `builtin_api_keys`
 Searching is allowed; **fetching a URL always asks**, so read the full URL before approving.
 
 ## Tips
+- Touch scroll: on a phone, swipe with one finger up or down in the terminal. The add-on turns the swipe into mouse-wheel input (script `touch-scroll.js`, added to the page by nginx). It scrolls tmux and Pi, or the plain shell buffer. A finger move down shows older text. It has no momentum. A tap, a long press and a pinch zoom work as before. It does nothing with a mouse.
 - Copying text: Pi captures the mouse, so hold **Shift** (**Option** on macOS) while you drag to select, then copy with Ctrl/Cmd+C.
 - Try it locally: `./dev/run-local.sh --mock-ha` (Docker; state in `~/pi-test`).
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+- Touch scroll: a one-finger vertical swipe now scrolls the terminal in the Home Assistant app on a phone (Android WebView). xterm.js reacts to wheel events only, and a swipe gives touch events. The new script `touch-scroll.js` turns a swipe into wheel events. Then tmux and Pi get wheel reports, and plain bash scrolls its own buffer.
+- nginx adds one relative `<script src="pi-touch-scroll.js">` tag to the ttyd page (`sub_filter`) and serves the script. The tmux settings, the alternate screen and the Pi TUI mode are unchanged.
+- The script does nothing on a device without touch. A tap, a long press, a two-finger pinch and a horizontal move are not changed.
+
 ## 0.2.2
 - pi-mcp-adapter is removed. Pi 1.8.0 has MCP built in, and the add-on uses it. `/mcp` is now Pi's own panel (see the README section "Home Assistant MCP servers").
 - Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of `homeassistant` and `ha` there, and removes them when `enable_mcp` is off (`ha` also when `ha_mcp_url` is empty). Your choices (enabled, exposure) and servers you add stay. The file holds the `ha_mcp_url` value as a literal `url` (mode 0600, the agent cannot read it). The Supervisor token is in no file: the new wrapper `hass-mcp-run` reads it from the environment.
