@@ -118,7 +118,11 @@ def warn(msg: str) -> None:
     log("WARN", msg)
 
 
+PROBLEMS: list[str] = []  # every error line; pi-start shows them when the terminal opens
+
+
 def err(msg: str) -> None:
+    PROBLEMS.append(msg)
     log("ERROR", msg)
 
 
@@ -523,64 +527,6 @@ def update_settings(path: str | Path, provider: str, model: str) -> None:
     write_json(path, settings)
 
 
-# --- setup status shown when the terminal opens ------------------------------------------------
-
-
-def build_motd(
-    opts: dict[str, Json],
-    models: dict[str, Json],
-    provider: str,
-    model: str,
-    mcp_servers: list[str],
-) -> tuple[str, bool]:
-    """Text for the terminal banner. Returns (text, whether anything needs the user's attention)."""
-    lines: list[str] = ["", "  Pi Agent for Home Assistant", ""]
-    problems = False
-    builtin = usable_builtin_keys(opts)
-    custom: list[CustomProvider] = opts.get("custom_providers") or []
-    if not builtin and not custom:
-        problems = True
-        lines += [
-            "  [!] No model provider is set up yet, so Pi has nothing to talk to.",
-            "      Open this add-on's Configuration tab and add one of:",
-            "        - builtin_api_keys: a key for a provider Pi knows (e.g. MISTRAL_API_KEY, OPENAI_API_KEY)",
-            "        - custom_providers: any OpenAI-compatible endpoint (name, base_url, api_key, models)",
-            "      Then restart the add-on. (Or run /login inside Pi to sign in interactively.)",
-        ]
-    else:
-        lines += [f"  [ok] key for {b['env_var']}" for b in builtin]
-        for c in custom:
-            n = len(models["providers"].get(c["name"], {}).get("models", []))
-            if n:
-                lines.append(f"  [ok] provider {c['name']} ({n} models)")
-            else:
-                problems = True
-                lines += [
-                    f"  [!] provider {c['name']} has no models. Add a model id under custom_providers -> models",
-                    "      (copy it from the provider's dashboard) and restart the add-on.",
-                ]
-    if provider:
-        lines.append(f"  default provider: {provider}" + (f", model {model}" if model else ""))
-    if not mcp_servers:
-        lines.append("  [ ] MCP servers are off (enable_mcp)")
-    else:
-        lines.append(f"  [ok] MCP servers: {', '.join(mcp_servers)}")
-        if HA_MCP_SERVER not in mcp_servers:
-            lines.append("  [ ] ha-mcp (tools ha_*): set ha_mcp_url in the add-on options to add it.")
-        if FIRECRAWL_MCP_SERVER in mcp_servers:
-            lines.append("  [ ] Firecrawl web search: sign in once. Run  pi mcp login firecrawl  (README: Firecrawl MCP).")
-        else:
-            lines.append("  [ ] Web search: set firecrawl_mcp_url in the add-on options to add the Firecrawl MCP server.")
-    lines += [
-        "",
-        "  Type  pi  to start."
-        if not problems
-        else "  Fix the items marked [!] above, then restart. You can still type  pi  to look around.",
-        "",
-    ]
-    return "\n".join(lines) + "\n", problems
-
-
 # --- MCP servers -------------------------------------------------------------------------------
 
 
@@ -707,17 +653,8 @@ def main() -> None:
     mcp_servers = list(servers)
     info(f"MCP servers: {', '.join(mcp_servers)}" if mcp_servers else "MCP disabled")
 
-    motd, problems = build_motd(
-        opts,
-        models,
-        provider,
-        model,
-        mcp_servers,
-    )
     ROOT_HOME.mkdir(parents=True, exist_ok=True)
-    (ROOT_HOME / ".pi-agent-motd").write_text(motd)
-    if problems:
-        warn(f"Setup incomplete; the terminal shows what to do (see {ROOT_HOME}/.pi-agent-motd)")
+    (ROOT_HOME / ".pi-agent-problems").write_text("".join(f"  [!] {p}\n" for p in PROBLEMS))
 
     # Values run.sh needs for the terminal.
     exports["PI_UI_FONT_SIZE"] = str(opt(opts, "terminal_font_size", 14))

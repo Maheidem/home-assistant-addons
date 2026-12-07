@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the add-on image locally with Docker, without Home Assistant.
 #
-#   ./dev/run-local.sh              build + run, open http://localhost:7681, type `pi`
+#   ./dev/run-local.sh              build + run, open http://localhost:7681 (Pi is already running)
 #   ./dev/run-local.sh --mock-ha    also run a fake HA API so ha-safe-write / ha-reload work
 #   ./dev/run-local.sh --detach     run in the background (docker logs -f pi-agent-dev)
 #   ./dev/run-local.sh --stop       stop the background container

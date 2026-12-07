@@ -51,7 +51,7 @@ COPY rootfs/etc/nginx/pi-agent.conf /etc/nginx/pi-agent.conf
 COPY rootfs/usr/local/lib/pi-agent/ /usr/local/lib/pi-agent/
 COPY run.sh /usr/local/bin/run.sh
 COPY rootfs/usr/local/bin/ /usr/local/bin/
-RUN chmod +x /usr/local/bin/run.sh /usr/local/bin/ha-safe-write /usr/local/bin/hass-mcp-run /usr/local/bin/ha-reload /usr/local/bin/ha-restore
+RUN chmod +x /usr/local/bin/run.sh /usr/local/bin/ha-safe-write /usr/local/bin/hass-mcp-run /usr/local/bin/ha-reload /usr/local/bin/ha-restore /usr/local/bin/pi-start
 
 WORKDIR /homeassistant
 

@@ -9,7 +9,16 @@ any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home As
 ## Quick start
 1. Add this repository to the add-on store: `https://github.com/Maheidem/home-assistant-addons`, then install **Pi Agent**.
 2. In **Configuration**, add a provider (below), then start the add-on.
-3. Open **Pi Agent** in the sidebar and type `pi`. The terminal shows what is configured and what is missing.
+3. Open **Pi Agent** in the sidebar. The terminal opens in Pi, in your last session. It shows no status text. If something stops Pi from working (no provider, a provider without models, a bad override file), it prints an error line first.
+
+## Terminal and sessions
+- Pi starts by itself when the app starts, also when nobody opens the terminal. With **session_persistence** on (default), the app holds Pi in a tmux session. The terminal attaches to it.
+- Pi continues the last session of the working directory (`pi -c`). With no earlier session it starts a new one. A start makes no model call.
+- If the last session stopped in the middle of work (the app was restarted or updated), Pi gets one message to carry on. Pi checks the real state first and does not repeat finished actions. When the last session ended clean, Pi waits and makes no model call. The message is sent at most one time for each app start. The text is in `/usr/local/lib/pi-agent/resume-message.txt`.
+- Unattended, Pi stops at the first permission question and waits for you. It does not approve or reject by itself.
+- A shell: leave Pi (`/quit` or Ctrl+D). The terminal then shows a normal shell. In tmux a second window is a shell too: Ctrl+B then C. To start Pi again, type `pi-start`.
+- With **session_persistence** off there is no tmux: Pi starts when the terminal opens, and each connection starts its own Pi.
+- Sessions hold what you and Pi wrote, also Home Assistant data. They are in `/data/pi-agent/sessions/` (included in the app backups). They are not deleted. To delete old ones, use `pi -r` (picker) or delete the files.
 
 ## Providers
 ```yaml

@@ -13,12 +13,22 @@ if [ "$PI_UI_THEME" = "dark" ]; then
 else
   COLORS='background=#eff1f5,foreground=#4c4f69,cursor=#dc8a78'
 fi
-if [ "$PI_UI_SESSION_PERSIST" = "true" ]; then SHELL_CMD=(tmux new-session -A -s pi); else SHELL_CMD=(bash --login); fi
 
 echo "[INFO] Pi $(pi --version 2>/dev/null || echo '(version check failed)'); agent dir: $PI_CODING_AGENT_DIR"
 WORKDIR=$PI_UI_WORKDIR
 [ -d "$WORKDIR" ] || { echo "[WARN] working_directory $WORKDIR missing; using /"; WORKDIR=/; }
 cd "$WORKDIR" || true
+
+# pi-start starts pi (see there). With session_persistence, tmux holds pi from app start on, with or without a browser:
+# the detached session gets the environment of this script, and ttyd attaches a browser to it.
+# `-A` makes a new session (running pi-start) when the old one is gone.
+rm -f /run/pi-agent-resume-sent   # the resume message goes out at most one time for each app start
+if [ "$PI_UI_SESSION_PERSIST" = "true" ]; then
+  tmux new-session -d -s pi -c "$WORKDIR" pi-start || echo "[WARN] could not start the pi session; the terminal starts it"
+  SHELL_CMD=(tmux new-session -A -s pi -c "$WORKDIR" pi-start)
+else
+  SHELL_CMD=(pi-start)
+fi
 
 nginx -t -c /etc/nginx/pi-agent.conf >/dev/null 2>&1 || { echo "[ERROR] nginx config is invalid"; exit 1; }
 # nginx runs in the foreground inside a restart loop, so a crash does not silently break ingress.

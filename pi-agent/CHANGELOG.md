@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6
+- The terminal opens in Pi, in the last session of the working directory (`pi -c`). The status banner is gone. You see no text before Pi. Exception: a real problem (no provider, a provider without models, a bad override file) prints an error line first.
+- Pi starts when the app starts (with `session_persistence` on), also when nobody opens the terminal. The terminal attaches to the running Pi. With the option off, Pi starts when the terminal opens.
+- If the last session stopped in the middle of work, Pi gets one message at the app start to carry on. This includes an update of the app: after an update, Pi can carry on by itself. When the last session ended clean, Pi waits and makes no model call. Unattended, Pi waits at the first permission question.
+- A shell: leave Pi with `/quit` or Ctrl+D. A new tmux window (Ctrl+B, C) is a shell too. `pi-start` starts Pi again. Use a shell for `pi mcp list` and `pi mcp login firecrawl`.
+- The start log of the app (`MCP servers: ...`) is the same as before.
+
 ## 0.2.5
 - The default `AGENTS.md` is rewritten and shorter. One table names the MCP servers `ha`, `homeassistant` and `firecrawl`. It lists the paths, the rules for Home Assistant changes and the permissions.
 - The log commands (`ha core logs`) and the `logger:` example move from `AGENTS.md` to the skill `home-assistant-config`.

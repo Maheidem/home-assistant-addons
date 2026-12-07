@@ -484,45 +484,35 @@ def test_update_settings_recovers_from_corrupt_file(env):
     assert json.loads(s.read_text())["packages"]
 
 
-# --- MOTD --------------------------------------------------------------------------------------
+# --- problem lines (shown by pi-start) -----------------------------------------------------------
 
 
-def test_motd_nothing_configured_explains_what_to_do():
-    text, problems = rc.build_motd({}, {"providers": {}}, "", "", ["homeassistant"])
-    assert problems and "No model provider is set up yet" in text and "builtin_api_keys" in text
+@pytest.fixture(autouse=True)
+def clean_problems():
+    rc.PROBLEMS.clear()
 
 
-def test_motd_all_good_and_firecrawl_hint():
-    opts = {"builtin_api_keys": [{"env_var": "MISTRAL_API_KEY", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "mistral", "m", ["homeassistant"])
-    assert not problems and "key for MISTRAL_API_KEY" in text and "set firecrawl_mcp_url" in text
-    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant", "firecrawl"])
-    assert "pi mcp login firecrawl" in text and "set firecrawl_mcp_url" not in text
-    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", [])
-    assert "MCP servers are off" in text
-
-
-def test_motd_ignores_incomplete_builtin_entries():
-    opts = {"builtin_api_keys": [{"env_var": "A_API_KEY", "api_key": ""}, {"env_var": "", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant"])
-    assert problems and "[ok] key for" not in text and "No model provider is set up yet" in text
+def problems_file(env):
+    return (env / "root/.pi-agent-problems").read_text()
 
 
 def test_main_incomplete_builtin_entry_reports_no_provider(env, capsys):
     _, err = run_main(env, {"builtin_api_keys": [{"env_var": "A_API_KEY", "api_key": ""}]}, capsys)
     assert "No provider configured" in err
-    assert "[ok] key for" not in (env / "root/.pi-agent-motd").read_text()
-
-
-def test_motd_flags_provider_without_models():
-    opts = {"custom_providers": [{"name": "aki"}]}
-    text, problems = rc.build_motd(
-        opts, {"providers": {"aki": {"models": []}}}, "", "", ["homeassistant"]
-    )
-    assert problems and "provider aki has no models" in text
+    assert "No provider configured" in problems_file(env)
 
 
 # --- main() end to end -------------------------------------------------------------------------
+
+
+def test_main_provider_without_models_is_a_problem_line(env, capsys):
+    run_main(env, {"custom_providers": [{"name": "aki", "base_url": "http://x.invalid/v1", "api_key": "k", "models": []}]}, capsys)
+    assert "aki has no models" in problems_file(env)
+
+
+def test_main_good_setup_has_no_problem_lines(env, capsys):
+    run_main(env, {"builtin_api_keys": [{"env_var": "MISTRAL_API_KEY", "api_key": "k"}], "enable_mcp": True}, capsys)
+    assert problems_file(env) == ""
 
 
 def test_main_nothing_configured_still_starts_and_explains(env, capsys):
@@ -530,7 +520,7 @@ def test_main_nothing_configured_still_starts_and_explains(env, capsys):
     assert exports["PI_UI_WORKDIR"] == "/homeassistant" and exports["PI_UI_THEME"] == "dark"
     assert exports["PI_UI_SESSION_PERSIST"] == "true"
     assert "No provider configured" in err
-    assert "No model provider is set up yet" in (env / "root/.pi-agent-motd").read_text()
+    assert "No provider configured" in problems_file(env)
     assert json.loads((env / "pps/config.json").read_text()) == {"enabled": True, "yoloMode": False}
 
 
@@ -579,13 +569,11 @@ def test_main_mcp_two_servers_without_secrets_on_disk(env, capsys):
             assert "sup-token" not in f.read_text(), f
             assert ("SECRETPATH" in f.read_text()) == (f == mcp_file(env)), f
     assert "SECRETPATH" not in err
-    assert "[ok] MCP servers: homeassistant, ha" in (env / "root/.pi-agent-motd").read_text()
 
 
 def test_main_mcp_without_ha_url_writes_only_hass_mcp(env, capsys):
     run_main(env, {"enable_mcp": True}, capsys)
     assert list(mcp_servers(env)) == ["homeassistant"]
-    assert "set ha_mcp_url" in (env / "root/.pi-agent-motd").read_text()
 
 
 def test_main_mcp_bad_ha_url_is_skipped_with_warning(env, capsys):
@@ -631,7 +619,6 @@ def test_main_mcp_firecrawl_entry_merge_and_removal(env, capsys):
     _, err = run_main(env, {"ha_mcp_url": HA_URL, "firecrawl_mcp_url": FC_URL}, capsys)
     assert mcp_servers(env)["firecrawl"] == {"url": FC_URL, "oauth": {"clientRegistration": "dcr"}}
     assert "MCP servers: homeassistant, ha, firecrawl" in err and FC_URL not in err
-    assert "pi mcp login firecrawl" in (env / "root/.pi-agent-motd").read_text()
     # the owner's /mcp choices stay; the connection keys (url, oauth) are rebuilt
     servers = mcp_servers(env)
     servers["firecrawl"].update({"exposure": "direct", "enabled": False, "url": "http://old", "oauth": {"clientRegistration": "cimd"}})

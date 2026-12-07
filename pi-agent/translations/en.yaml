@@ -25,7 +25,7 @@ configuration:
     description: "Optional. Address of your Firecrawl MCP server, for example https://mcp.example.com/mcp. It gives the agent web search and page reading (tools firecrawl_*). After you set it and restart, sign in once: open the terminal and run `pi mcp login firecrawl` (see the README). Empty means the firecrawl server is not added. Needs enable_mcp."
   session_persistence:
     name: Persistent session (tmux)
-    description: Keep the terminal session alive when you close the panel.
+    description: Hold Pi in a tmux session from app start on. Pi keeps running when you close the panel, and the panel attaches to it again. Off means Pi starts only when the terminal opens.
   terminal_font_size:
     name: Terminal font size
   terminal_theme:

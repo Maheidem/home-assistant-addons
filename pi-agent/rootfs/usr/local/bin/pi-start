@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Start pi in the last session of this folder. When pi ends, leave a normal shell.
+# The terminal runs this script one time for each tmux session (without tmux: for each connection).
+set -u
+PROBLEMS=/root/.pi-agent-problems                     # written by render_config.py at each app start
+RESUME_FILE=/usr/local/lib/pi-agent/resume-message.txt
+SENT=/run/pi-agent-resume-sent                        # run.sh deletes it at each app start
+
+# 1. Show the error lines, if there are any. There is no other status text.
+[ -s "$PROBLEMS" ] && cat "$PROBLEMS"
+
+# 2. Succeeds only when the newest session of this folder stopped in the middle of work:
+#    the last message is a user message, a tool result, or an assistant message with a tool call.
+#    No session file, or a file that jq cannot parse: fail (the session counts as clean).
+session_was_cut() {
+  local dir file
+  dir="${PI_CODING_AGENT_DIR:-/data/pi-agent}/sessions/--$(pwd -P | sed 's|^/||; s|[/:]|-|g')--"
+  file=$(ls -t "$dir"/*.jsonl 2>/dev/null | head -n 1)
+  [ -n "$file" ] || return 1
+  jq -se '[.[] | select(.type == "message" and .message.role != "system")] | last | .message
+          | (.role == "user" or .role == "toolResult"
+             or (.role == "assistant" and ((.content | type) == "array") and any(.content[]; .type == "toolCall")))' \
+    "$file" >/dev/null 2>&1
+}
+
+# 3. Continue the last session. Send the resume message at most one time for each app start.
+if [ ! -e "$SENT" ] && session_was_cut; then
+  : > "$SENT"
+  pi -c "$(<"$RESUME_FILE")"
+else
+  pi -c
+fi
+
+# 4. Whatever happened to pi (exit, crash, start failure), the user gets a shell.
+exec bash --login

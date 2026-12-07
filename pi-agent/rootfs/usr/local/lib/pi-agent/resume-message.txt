@@ -1,0 +1,1 @@
+The add-on restarted and stopped your work. First check the real state of what you were doing: an action can be complete although its result is missing here. Then continue the task from that state. Do not repeat an action that is already complete.

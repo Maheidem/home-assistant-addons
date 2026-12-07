@@ -23,7 +23,7 @@ Claude Terminal is an enhanced fork of [heytcass/home-assistant-addons](https://
 
 - **Claude Terminal**: type `claude` in the web terminal, follow OAuth prompts.
 - **OpenCode**: open the Configuration tab, paste provider API keys, start the add-on, open the web UI.
-- **Pi Agent**: add a provider in the Configuration tab, start the add-on, open it in the sidebar, type `pi`.
+- **Pi Agent**: add a provider in the Configuration tab, start the add-on, open it in the sidebar. Pi is already running.
 
 ## Add-on docs
 

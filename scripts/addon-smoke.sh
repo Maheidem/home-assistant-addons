@@ -93,6 +93,10 @@ pi_start_log_ok() {
     logs_have "$1" "$want" || { echo "missing log line: $want"; docker logs "$1" 2>&1 | tail -12; return 1; }
   done
 }
+pi_session_ok() { # with no browser: the tmux session `pi` and a pi process exist
+  wait_for 60 dx "$1" tmux has-session -t pi || { echo "no tmux session pi"; return 1; }
+  wait_for 60 dx "$1" pgrep -x pi >/dev/null || { echo "no pi process"; return 1; }
+}
 pi_nginx_ok() { local c; c=$(dx "$1" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/); [ "$c" = 200 ] || { echo "nginx answered $c"; return 1; }; }
 pi_touch_script_ok() { # the page holds the relative script tag, and the script URL answers 200 with the JS
   local page code
@@ -122,6 +126,7 @@ pi_restart_ok() { # user keys survive a restart, the connection keys are rebuilt
   n=$(logs_count "$c" "MCP servers: homeassistant, ha, firecrawl")
   docker restart "$c" >/dev/null || return 1
   wait_for "$START_TIMEOUT" logs_more "$c" 'MCP servers: homeassistant, ha, firecrawl' "$n" || { echo "no start log after restart"; return 1; }
+  pi_session_ok "$c" || return 1
   dx "$c" jq -e '.mcpServers.mine.command=="true" and .mcpServers.ha.enabled==false and (.mcpServers.ha.url|contains("dummy.invalid/mcp-dummy")) and .mcpServers.firecrawl.exposure=="direct" and .mcpServers.firecrawl.oauth.clientRegistration=="dcr"' /data/pi-agent/mcp.json >/dev/null \
     || { echo "mcp.json after restart: user key lost or connection key not rebuilt"; return 1; }
   dx "$c" jq -e '.dummy=="token-file"' /data/pi-agent/mcp-auth.json >/dev/null || { echo "mcp-auth.json changed by the restart"; return 1; }
@@ -146,6 +151,7 @@ run_arch() {
   if [ "$ADDON" = pi-agent ]; then
     chk "[$arch] pi-agent: pi --version = $PI_EXPECT" pi_version_ok "$c"
     chk "[$arch] pi-agent: start log lines" pi_start_log_ok "$c"
+    chk "[$arch] pi-agent: tmux session pi and a pi process run with no browser" pi_session_ok "$c"
     chk "[$arch] pi-agent: nginx answers 200 inside" pi_nginx_ok "$c"
     chk "[$arch] pi-agent: page holds the touch-scroll script, URL answers 200" pi_touch_script_ok "$c"
     chk "[$arch] pi-agent: generated files, mcp.json mode 600" pi_files_ok "$c"

@@ -75,8 +75,8 @@ The owner types in the app terminal, in this order:
 1. Refresh the active files (`cp -b` keeps old files as `*~`):
    - `AGENTS.md`: only when the release or the owner changed that text. On this install use the live file: `cp -b /config/AGENTS.live.md /data/pi-agent/AGENTS.md`. Never give the owner `cp -b /opt/defaults/AGENTS.md ...`: it replaces his text with the public default. When a release changes the public default `AGENTS.md`, tell the owner what changed. He decides to bring it into his live file.
    - Skill file: only when the release changed it: `cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
-2. `pi --list-models`: the real provider and model show.
-3. `pi`, then `/mcp`: `homeassistant` and `ha` show and connect.
+2. Since 0.2.6 the terminal opens in Pi, not in a shell. Commands for a shell (`pi --list-models`, `pi mcp list`, `pi mcp login firecrawl`, `cp -b`): leave Pi with `/quit` or Ctrl+D, or open a shell window with Ctrl+B then C. `pi-start` starts Pi again. `pi --list-models`: the real provider and model show.
+3. Since 0.2.6 the terminal opens in Pi. Type `/mcp`: `homeassistant` and `ha` show and connect.
    Since 0.2.4: `firecrawl` shows `needs sign-in` until the owner runs `pi mcp login firecrawl` (open the printed address, sign in, paste the failed `127.0.0.1` callback address into the terminal). Then `/mcp` shows it connected with its tools. This sign-in is a manual check: tests use a dummy address and never sign in. The server ends the sign-in after 7 days.
 4. Only for a release that changes the terminal page (touch scroll since 0.2.3): on the phone, swipe one finger at the shell prompt and inside `pi` (type `/hotkeys` for a long text). The text must scroll. The Mac proof uses Chromium, not the Android WebView.
 Until the owner reports the result, write "manual check not done" in the report.
@@ -118,6 +118,7 @@ Warning: restore replaces `/data` and `/config` of the app with the backup state
 - From the host, nginx answers 403 by design (it allows only 127.0.0.1 and 172.30.32.2). The script curls inside the container.
 - `docker exec` does not carry the env that `run.sh` exports. Give `PI_CODING_AGENT_DIR=/data/pi-agent` with `-e`.
 - The first three runs (0.2.0 to 0.2.2) made no backup. Stage 5 now requires a backup. Stage 4 requires a tag.
+- An update restarts the app. If the owner's last session was cut in the middle of work, Pi carries on by itself at the start (one message, one time for each app start), with nobody at the terminal. Pi waits at the first permission question. Say this in the release report: check before the update that Pi is idle (the last session ended clean), or tell the owner.
 - An update does not refresh `AGENTS.md` and the skill. Use the `cp -b` steps in stage 8 (live file for `AGENTS.md`).
 - The script checks amd64 emulation before the amd64 build.
 - After an update through the tool, the `update.*` entity in Home Assistant can show the old version for some minutes. A click on Update there gives "No update available". Trust `ha_get_app`. Tell the owner in the release report.
