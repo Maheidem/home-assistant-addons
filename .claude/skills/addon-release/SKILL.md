@@ -55,9 +55,9 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 
 ### 5. Backup (required before every update)
 1. Call `ha_manage_backup(scope="snapshot", action="create", include_addons=["bc0f56d7_pi_agent"], name="pi-agent before <version>")`
-2. Check: `ha_manage_backup(scope="snapshot", action="list")` shows the name. Its `addons` list holds `bc0f56d7_pi_agent`.
+2. Check: `ha_manage_backup(scope="snapshot", action="list")` shows the name. Its `addons` list holds an entry with `"slug":"bc0f56d7_pi_agent"` and the old version. The create call answers with `backup_id` at once (about 9 seconds, 230 MB). Verified by a live run on 2026-12-07 (id `b9c89245`).
 3. Note the `backup_id` for a rollback.
-4. A custom backup with only `include_addons` holds no Home Assistant configuration. `ha_manage_backup` needs the default backup password to be set.
+4. A custom backup with only `include_addons` holds no Home Assistant configuration. `ha_manage_backup` uses the default backup password of Home Assistant; it was set on 2026-12-07 and the call needed no input.
 5. The backup is a required step. The owner's OK for the release covers it. Do not ask for a separate OK.
 6. If the backup call fails, stop. Tell the owner. Do not go to stage 6.
 
