@@ -6,6 +6,8 @@
 - If the last session stopped in the middle of work, Pi gets one message at the app start to carry on. This includes an update of the app: after an update, Pi can carry on by itself. When the last session ended clean, Pi waits and makes no model call. Unattended, Pi waits at the first permission question.
 - A shell: leave Pi with `/quit` or Ctrl+D. A new tmux window (Ctrl+B, C) is a shell too. `pi-start` starts Pi again. Use a shell for `pi mcp list` and `pi mcp login firecrawl`.
 - The start log of the app (`MCP servers: ...`) is the same as before.
+- A session that ended with a model error (for example, the model server was down) counts as cut. A session that you stopped with Escape does not count as cut: Pi makes no call.
+- Pi runs in the back end of the app. Every device that opens the terminal page uses the same session, and closing the page does not stop Pi.
 
 ## 0.2.5
 - The default `AGENTS.md` is rewritten and shorter. One table names the MCP servers `ha`, `homeassistant` and `firecrawl`. It lists the paths, the rules for Home Assistant changes and the permissions.

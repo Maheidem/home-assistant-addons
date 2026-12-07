@@ -10,7 +10,8 @@ SENT=/run/pi-agent-resume-sent                        # run.sh deletes it at eac
 [ -s "$PROBLEMS" ] && cat "$PROBLEMS"
 
 # 2. Succeeds only when the newest session of this folder stopped in the middle of work:
-#    the last message is a user message, a tool result, or an assistant message with a tool call.
+#    the last message is a user message, a tool result, or an assistant message with a tool call
+#    or with stopReason "error" (model error). stopReason "aborted" (the user pressed Escape) is not cut.
 #    No session file, or a file that jq cannot parse: fail (the session counts as clean).
 session_was_cut() {
   local dir file
@@ -19,7 +20,9 @@ session_was_cut() {
   [ -n "$file" ] || return 1
   jq -se '[.[] | select(.type == "message" and .message.role != "system")] | last | .message
           | (.role == "user" or .role == "toolResult"
-             or (.role == "assistant" and ((.content | type) == "array") and any(.content[]; .type == "toolCall")))' \
+             or (.role == "assistant" and .stopReason != "aborted"
+                 and (.stopReason == "error"
+                      or (((.content | type) == "array") and any(.content[]; .type == "toolCall")))))' \
     "$file" >/dev/null 2>&1
 }
 

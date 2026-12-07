@@ -13,8 +13,9 @@ any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home As
 
 ## Terminal and sessions
 - Pi starts by itself when the app starts, also when nobody opens the terminal. With **session_persistence** on (default), the app holds Pi in a tmux session. The terminal attaches to it.
+- Pi runs in the back end of the app. The terminal page is a window on it. Every device that opens the page sees and types into the same session. A task that you start on one device continues on another. When you close the page, Pi does not stop.
 - Pi continues the last session of the working directory (`pi -c`). With no earlier session it starts a new one. A start makes no model call.
-- If the last session stopped in the middle of work (the app was restarted or updated), Pi gets one message to carry on. Pi checks the real state first and does not repeat finished actions. When the last session ended clean, Pi waits and makes no model call. The message is sent at most one time for each app start. The text is in `/usr/local/lib/pi-agent/resume-message.txt`.
+- If the last session stopped in the middle of work (the app was restarted or updated; the last entry is a user message, a tool call, a tool result or a model error), Pi gets one message to carry on. Pi checks the real state first and does not repeat finished actions. When the last session ended clean, Pi waits and makes no model call. The message is sent at most one time for each app start. The text is in `/usr/local/lib/pi-agent/resume-message.txt`.
 - Unattended, Pi stops at the first permission question and waits for you. It does not approve or reject by itself.
 - A shell: leave Pi (`/quit` or Ctrl+D). The terminal then shows a normal shell. In tmux a second window is a shell too: Ctrl+B then C. To start Pi again, type `pi-start`.
 - With **session_persistence** off there is no tmux: Pi starts when the terminal opens, and each connection starts its own Pi.
