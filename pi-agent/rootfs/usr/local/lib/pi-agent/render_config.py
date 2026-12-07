@@ -6,7 +6,7 @@ lines on stdout for run.sh to eval; all log output goes to stderr.
 
 Ownership model:
   - models.json, pi-permissions.jsonc, defaults in settings.json -> regenerated each start
-  - <agent dir>/mcp.json (Pi's built-in MCP) -> merged each start: only the connection keys of our two
+  - <agent dir>/mcp.json (Pi's built-in MCP) -> merged each start: only the connection keys of our three
     servers are rewritten; the choices made in Pi's /mcp panel (enabled, exposure, toolExposure) and the
     servers the user added stay
   - AGENTS.md, skills, packages the user installed                          -> seeded once, never overwritten
@@ -65,27 +65,20 @@ ROOT_HOME = Path(os.environ.get("ROOT_HOME", "/root"))
 PPS_DIR = Path(os.environ.get("PPS_DIR", "/opt/pps"))
 
 # Extensions bundled in the image; re-synced from the seed when their version changes.
-PINNED_PACKAGES = ["pi-permission-system", "@juicesharp/rpiv-web-tools"]
-# Bundled until 0.2.1, now replaced by Pi's built-in MCP. Removed from the package list of an upgraded install.
-LEGACY_PACKAGES = ["pi-mcp-adapter"]
+PINNED_PACKAGES = ["pi-permission-system"]
+# Bundled in older versions, not any more: pi-mcp-adapter until 0.2.1 (Pi has MCP built in),
+# rpiv-web-tools until 0.2.3 (the Firecrawl MCP server replaces it) and its dependency rpiv-config.
+# Removed from an upgraded install.
+LEGACY_PACKAGES = ["pi-mcp-adapter", "@juicesharp/rpiv-web-tools", "@juicesharp/rpiv-config"]
 
 # MCP server names (keys in <agent dir>/mcp.json). The Supervisor token is never written: the wrapper
 # hass-mcp-run reads it from the environment. The ha-mcp URL holds a secret path, so it is a literal
 # `url` (Pi does not expand variables there); the file is mode 0600 and protected from the agent.
 HASS_MCP_SERVER = "homeassistant"  # small fallback set (hass-mcp, runs in this container)
 HA_MCP_SERVER = "ha"  # main set (ha-mcp, in the user's own Home Assistant MCP Server app; tools ha_*)
-
-# Environment variable holding each web-search provider's API key.
-WEB_KEY_VAR = {
-    "brave": "BRAVE_SEARCH_API_KEY",
-    "tavily": "TAVILY_API_KEY",
-    "serper": "SERPER_API_KEY",
-    "exa": "EXA_API_KEY",
-    "youcom": "YOUCOM_API_KEY",
-    "jina": "JINA_API_KEY",
-    "firecrawl": "FIRECRAWL_API_KEY",
-    "perplexity": "PERPLEXITY_API_KEY",
-}
+# Web search and page reading: the owner's Firecrawl MCP server, by URL, with OAuth. Pi stores the
+# tokens in <agent dir>/mcp-auth.json (not written by us; protected from the agent).
+FIRECRAWL_MCP_SERVER = "firecrawl"
 
 # Never readable by the agent when restrict_sensitive_files is on, and never writable at all.
 PROTECTED_PATHS = [
@@ -100,6 +93,7 @@ PROTECTED_PATHS = [
     "/data/options.json",
     "/data/pi-agent/auth.json",
     "/data/pi-agent/mcp.json",
+    "/data/pi-agent/mcp-auth*",  # OAuth tokens, and the lock files mcp-auth-refresh-* of the refresh
     "/proc/*/environ",
     "/addon_configs/*/secrets*",
     "*.env",
@@ -255,9 +249,13 @@ def seed_agent_dir(agent_dir: Path) -> None:
             copy_overwrite(SEED_DIR / "npm", agent_dir / "npm")
         except OSError as e:
             raise Fatal(f"could not update the bundled extensions: {e}") from e
-    # Upgrade from 0.2.1: the adapter is gone. Remove its files (the pinned package and its tool cache).
+    # Upgrade: packages that the image no longer ships go away (the adapter before 0.2.2, rpiv-web-tools before 0.2.4),
+    # and so does the tool cache of the adapter.
     for legacy in LEGACY_PACKAGES:
         shutil.rmtree(agent_dir / "npm/node_modules" / legacy, ignore_errors=True)
+        if legacy.startswith("@"):  # scoped: drop the scope folder when it is now empty
+            with contextlib.suppress(OSError):
+                (agent_dir / "npm/node_modules" / legacy).parent.rmdir()
     (agent_dir / "mcp-cache.json").unlink(missing_ok=True)
     # Fail closed: without the permission extension the safety model does not exist.
     if not (agent_dir / "npm/node_modules/pi-permission-system").is_dir():
@@ -347,7 +345,44 @@ def build_models(opts: dict[str, Json], discover: Discoverer = discover_models) 
 MCP_READ_TOOLS = {
     HASS_MCP_SERVER: ["get_*", "list_*", "search_*", "domain_summary*", "system_overview"],
     HA_MCP_SERVER: ["ha_get_*", "ha_search*", "ha_list_*", "ha_config_get_*", "ha_config_list_*", "ha_eval_template"],
+    # Only the read tools by exact name. crawl, batch_scrape, extract, cancel_job, inference_update and
+    # inference_test ask.
+    FIRECRAWL_MCP_SERVER: [
+        f"firecrawl_{t}"
+        for t in (
+            "search",
+            "scrape",
+            "map",
+            "similarity_search",
+            "crawl_status",
+            "batch_status",
+            "health",
+            "inference_config",
+        )
+    ],
 }
+
+
+# Shell commands that run without a question. The matcher tests the WHOLE command text and `*` also matches
+# `;`, `&&`, `|`, `>` and `$(...)`, so a pattern with `*` is only safe together with BASH_OPERATORS below.
+# Only commands that cannot write or run other programs. Left out on purpose: cat, head, tail, grep, rg
+# (a glob or quote can hide a protected file name from the deny rules), find (-delete, -exec),
+# git branch with arguments (-D), and git log/diff/show with arguments (--output=FILE writes a file).
+BASH_READ_ONLY = [
+    "pwd",
+    "ls *",
+    "wc *",
+    "git status *",
+    "git branch",
+    "git log",
+    "git log --oneline",
+    "git diff",
+    "git diff --stat",
+    "git show",
+]
+# A command that holds one of these chains or redirects (or runs a substitution): it asks again, even when
+# an allow rule above matches. `*;*` also matches `;` inside quotes: that asks too, which is safe.
+BASH_OPERATORS = [";", "&", "|", ">", "<", "`", "$", "\n"]
 
 
 def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
@@ -378,9 +413,6 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         "ls": "allow",
         "write": "ask",
         "edit": "ask",
-        # Searching is allowed; fetching always asks (a URL can carry data out or point at internal hosts).
-        "web_search": "allow",
-        "web_fetch": "ask",
         # The script itself is not read-only; each MCP call it makes is checked on its own (rules below).
         "codemode": "ask",
     }
@@ -394,14 +426,20 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         for tool in ("write", "edit"):
             tools[f"{tool}:{p}"] = "deny"
 
-    bash: dict[str, str] = {
-        "*": "ask",
-        "sudo *": "deny",
-        "rm -rf /*": "deny",
-        "rm -rf /": "deny",
-        "*pi-permissions.jsonc*": "deny",
-        "*.pi/*": "deny",
-    }
+    # Order matters (last match wins): ask for everything, then the read-only allows, then the operator
+    # asks that take those allows back, then the denies, which nothing above can override.
+    bash: dict[str, str] = {"*": "ask"}
+    bash.update({c: "allow" for c in BASH_READ_ONLY})
+    bash.update({f"*{c}*": "ask" for c in BASH_OPERATORS})
+    bash.update(
+        {
+            "sudo *": "deny",
+            "rm -rf /*": "deny",
+            "rm -rf /": "deny",
+            "*pi-permissions.jsonc*": "deny",
+            "*.pi/*": "deny",
+        }
+    )
     if restrict:
         bash.update(
             {
@@ -410,6 +448,7 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
                 "*/.cloud/*": "deny",
                 "*/data/options.json*": "deny",
                 "*/pi-agent/mcp.json*": "deny",
+                "*/pi-agent/mcp-auth*": "deny",
                 "*/proc/*/environ*": "deny",
             }
         )
@@ -493,8 +532,6 @@ def build_motd(
     provider: str,
     model: str,
     mcp_servers: list[str],
-    key_is_set: Callable[[str], bool],
-    web_provider: str,
 ) -> tuple[str, bool]:
     """Text for the terminal banner. Returns (text, whether anything needs the user's attention)."""
     lines: list[str] = ["", "  Pi Agent for Home Assistant", ""]
@@ -524,17 +561,16 @@ def build_motd(
                 ]
     if provider:
         lines.append(f"  default provider: {provider}" + (f", model {model}" if model else ""))
-    var = WEB_KEY_VAR.get(web_provider)  # None for key-less providers such as searxng
-    if var is None or key_is_set(var):
-        lines.append(f"  [ok] web search: {web_provider} (fetching a URL always asks first)")
-    else:
-        lines.append(f"  [ ] web search: needs a key. Add {var} under builtin_api_keys (optional).")
     if not mcp_servers:
-        lines.append("  [ ] Home Assistant tools are off (enable_mcp)")
+        lines.append("  [ ] MCP servers are off (enable_mcp)")
     else:
-        lines.append(f"  [ok] Home Assistant MCP servers: {', '.join(mcp_servers)}")
+        lines.append(f"  [ok] MCP servers: {', '.join(mcp_servers)}")
         if HA_MCP_SERVER not in mcp_servers:
             lines.append("  [ ] ha-mcp (tools ha_*): set ha_mcp_url in the add-on options to add it.")
+        if FIRECRAWL_MCP_SERVER in mcp_servers:
+            lines.append("  [ ] Firecrawl web search: sign in once. Run  pi mcp login firecrawl  (README: Firecrawl MCP).")
+        else:
+            lines.append("  [ ] Web search: set firecrawl_mcp_url in the add-on options to add the Firecrawl MCP server.")
     lines += [
         "",
         "  Type  pi  to start."
@@ -550,23 +586,27 @@ def build_motd(
 
 # Keys that say how to reach a server. They are rebuilt at each start. Every other key of an entry
 # (enabled, exposure, toolExposure, description, ...) belongs to the user and is kept.
-MCP_CONNECTION_KEYS = ("command", "args", "env", "cwd", "url", "headers", "type")
+# `oauth` is one of them: it says how to sign in, Pi's /mcp panel never writes it, and the tokens are in mcp-auth.json.
+MCP_CONNECTION_KEYS = ("command", "args", "env", "cwd", "url", "headers", "type", "oauth")
 
 
-def build_mcp_servers(ha_mcp_url: str, backup_dir: Path) -> dict[str, Json]:
+def build_mcp_servers(ha_mcp_url: str, firecrawl_mcp_url: str, backup_dir: Path) -> dict[str, Json]:
     """Connection keys of our servers. The Supervisor token is not here: the wrapper hass-mcp-run
-    takes it from the environment. An empty `ha_mcp_url` leaves the `ha` server out."""
+    takes it from the environment. An empty URL leaves its server out. Firecrawl signs in by OAuth with a
+    dynamic client registration; the exposure of its tools is the owner's choice in /mcp."""
     servers: dict[str, Json] = {
         # Dashboard tools save a backup before every change; /root is ephemeral, /data is not.
         HASS_MCP_SERVER: {"command": "hass-mcp-run", "env": {"HASS_MCP_BACKUP_DIR": str(backup_dir)}}
     }
     if ha_mcp_url:
         servers[HA_MCP_SERVER] = {"url": ha_mcp_url}
+    if firecrawl_mcp_url:
+        servers[FIRECRAWL_MCP_SERVER] = {"url": firecrawl_mcp_url, "oauth": {"clientRegistration": "dcr"}}
     return servers
 
 
 def merge_mcp_file(path: Path, ours: dict[str, Json]) -> None:
-    """Update <agent dir>/mcp.json. For each of our two servers: rewrite the connection keys, keep the
+    """Update <agent dir>/mcp.json. For each of our three servers: rewrite the connection keys, keep the
     user's other keys, or remove the entry when it is not in `ours`. Other servers are not touched."""
     current = read_json(path, None)
     valid = isinstance(current, dict) and isinstance(current.get("mcpServers", {}), dict)
@@ -576,7 +616,7 @@ def merge_mcp_file(path: Path, ours: dict[str, Json]) -> None:
         current = None
     data: dict[str, Json] = current or {}
     servers: dict[str, Json] = data.setdefault("mcpServers", {})
-    for name in (HASS_MCP_SERVER, HA_MCP_SERVER):
+    for name in (HASS_MCP_SERVER, HA_MCP_SERVER, FIRECRAWL_MCP_SERVER):
         if name not in ours:
             servers.pop(name, None)
             continue
@@ -610,7 +650,6 @@ def main() -> None:
     model = str(opt(opts, "default_model"))
     enable_mcp = bool(opt(opts, "enable_mcp", True))
     restrict = bool(opt(opts, "restrict_sensitive_files", True))
-    web_provider = str(opt(opts, "web_search_provider"))
 
     agent_dir = DATA_DIR / "pi-agent"
     exports: dict[str, str] = {"PI_CODING_AGENT_DIR": str(agent_dir)}
@@ -653,18 +692,20 @@ def main() -> None:
 
     # MCP: Pi's built-in MCP reads <agent dir>/mcp.json, and Pi's /mcp panel saves the user's choices there.
     # Only the connection keys of our two servers are rewritten (see merge_mcp_file).
-    ha_mcp_url = str(opt(opts, "ha_mcp_url")).strip()
-    if ha_mcp_url and not re.match(r"https?://[^\s/]+", ha_mcp_url):
-        warn("ha_mcp_url must start with http:// or https://; ha-mcp is not configured")
-        ha_mcp_url = ""
-    servers = build_mcp_servers(ha_mcp_url, DATA_DIR / "dashboard-backups") if enable_mcp else {}
+    urls = {}
+    for key in ("ha_mcp_url", "firecrawl_mcp_url"):
+        urls[key] = str(opt(opts, key)).strip()
+        if urls[key] and not re.match(r"https?://[^\s/]+", urls[key]):
+            warn(f"{key} must start with http:// or https://; that server is not configured")
+            urls[key] = ""
+    servers = (
+        build_mcp_servers(urls["ha_mcp_url"], urls["firecrawl_mcp_url"], DATA_DIR / "dashboard-backups")
+        if enable_mcp
+        else {}
+    )
     merge_mcp_file(agent_dir / "mcp.json", servers)
     mcp_servers = list(servers)
     info(f"MCP servers: {', '.join(mcp_servers)}" if mcp_servers else "MCP disabled")
-
-    if web_provider:
-        exports["WEB_SEARCH_PROVIDER"] = web_provider
-        info(f"Web search provider: {web_provider}")
 
     motd, problems = build_motd(
         opts,
@@ -672,8 +713,6 @@ def main() -> None:
         provider,
         model,
         mcp_servers,
-        lambda var: bool(exports.get(var) or os.environ.get(var)),
-        web_provider or "brave",
     )
     ROOT_HOME.mkdir(parents=True, exist_ok=True)
     (ROOT_HOME / ".pi-agent-motd").write_text(motd)

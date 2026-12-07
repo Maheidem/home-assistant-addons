@@ -1,6 +1,6 @@
 name: Pi Agent
 description: Pi coding agent in Home Assistant, using any token-based model (Mistral, AKI.IO, OpenAI-compatible, ...)
-version: "0.2.3"
+version: "0.2.4"
 slug: pi_agent
 url: https://github.com/Maheidem/home-assistant-addons
 arch:
@@ -48,9 +48,9 @@ schema:
       models:
         - str?
   restrict_sensitive_files: bool
-  web_search_provider: list(brave|tavily|serper|exa|youcom|jina|firecrawl|perplexity|searxng|ollama)?
   enable_mcp: bool
   ha_mcp_url: password?
+  firecrawl_mcp_url: url?
   session_persistence: bool
   terminal_font_size: int(10,24)
   terminal_theme: list(dark|light)

@@ -24,20 +24,8 @@ def write(path, text):
 def env(tmp_path, monkeypatch):
     """A fake /data, /config, /root, seed and defaults tree; module globals point at it."""
     seed, defaults = tmp_path / "seed", tmp_path / "defaults"
-    for pkg, ver in (
-        ("pi-permission-system", "0.8.0"),
-        ("@juicesharp/rpiv-web-tools", "2.12.0"),
-    ):
-        write(seed / "npm/node_modules" / pkg / "package.json", {"version": ver})
-    write(
-        seed / "settings.json",
-        {
-            "packages": [
-                "npm:pi-permission-system@0.8.0",
-                "npm:@juicesharp/rpiv-web-tools@2.12.0",
-            ]
-        },
-    )
+    write(seed / "npm/node_modules/pi-permission-system/package.json", {"version": "0.8.0"})
+    write(seed / "settings.json", {"packages": ["npm:pi-permission-system@0.8.0"]})
     write(defaults / "AGENTS.md", "DEFAULT AGENTS")
     write(defaults / "skills/home-assistant-config/SKILL.md", "SKILL")
     paths = dict(
@@ -53,8 +41,6 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(rc, k, v)
     (tmp_path / "config").mkdir()
     monkeypatch.setenv("SUPERVISOR_TOKEN", "sup-token")
-    for var in rc.WEB_KEY_VAR.values():
-        monkeypatch.delenv(var, raising=False)
     # No test may touch the network: provider discovery is stubbed unless a test overrides it.
     monkeypatch.setattr(rc, "discover_models", lambda url, key: ([], "000", "offline"))
     return tmp_path
@@ -285,7 +271,7 @@ def test_policy_restricted_denies_secret_reads_and_all_writes():
     assert p["tools"]["grep:/homeassistant/.storage/*"] == "deny"
     assert p["tools"]["write:*secrets.yaml*"] == "deny"
     assert p["tools"]["write:/data/pi-agent/pi-permissions.jsonc"] == "deny"
-    assert p["tools"]["write"] == "ask" and p["tools"]["web_fetch"] == "ask" and p["tools"]["web_search"] == "allow"
+    assert p["tools"]["write"] == "ask" and "web_fetch" not in p["tools"] and "web_search" not in p["tools"]
     assert p["bash"]["sudo *"] == "deny" and p["bash"]["*secrets.yaml*"] == "deny"
 
 
@@ -303,6 +289,13 @@ def test_policy_denies_come_after_broad_allows():
     keys = list(p["tools"])
     assert keys.index("read") < keys.index("read:*secrets.yaml*")
     assert next(iter(p["bash"])) == "*"
+    # for bash: ask, then the read-only allows, then the operator asks, then every deny (nothing may follow a deny)
+    states = list(p["bash"].values())
+    first_deny = states.index("deny")
+    assert "deny" not in states[:first_deny] and set(states[first_deny:]) == {"deny"}
+    keys = list(p["bash"])
+    last_allow = max(i for i, k in enumerate(keys) if p["bash"][k] == "allow")
+    assert all(keys.index(f"*{c}*") > last_allow for c in rc.BASH_OPERATORS)
     assert list(p["special"]).index("external_directory:/homeassistant/*") < list(p["special"]).index(
         "external_directory:/homeassistant/.storage/*"
     )
@@ -340,6 +333,97 @@ def test_policy_protects_mcp_json_from_agent():
         assert tools[f"{tool}:{f}"] == "deny"
     assert pol["special"][f"external_directory:{f}"] == "deny"
     assert pol["bash"]["*/pi-agent/mcp.json*"] == "deny"
+
+
+def bash_decision(rules, command):
+    """The decision of pi-permission-system 0.8.0 for a bash command: the regex of its wildcard-matcher.ts
+    (`*` = any text, also `;` and newlines; a trailing ` *` also matches the bare command), last match wins.
+    The same rules were run through the real extension code (PermissionManager.checkPermission) with bun."""
+    import re
+
+    last = None
+    for pattern, state in rules.items():
+        esc = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), pattern.replace("\\", "/"))
+        esc = esc.replace("*", ".*").replace("?", ".")
+        if esc.endswith(" .*"):
+            esc = esc[:-3] + "( .*)?"
+        if re.fullmatch(esc, command.replace("\\", "/"), re.S):
+            last = state
+    return last
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("pwd", "allow"),
+        ("ls", "allow"),
+        ("ls -la /homeassistant", "allow"),
+        ("wc -l /homeassistant/configuration.yaml", "allow"),
+        ("git status -s", "allow"),
+        ("git log --oneline", "allow"),
+        ("git diff --stat", "allow"),
+        # chains, redirects and substitutions take the allow back
+        ("ls; rm -rf /config", "ask"),
+        ("ls x && rm y", "ask"),
+        ("ls x || rm y", "ask"),
+        ("ls | sh", "ask"),
+        ("ls x & rm y", "ask"),
+        ("ls > /config/x", "ask"),
+        ("ls < /etc/passwd", "ask"),
+        ("ls `id`", "ask"),
+        ("ls $(id)", "ask"),
+        ("ls x\nrm y", "ask"),
+        ("git status; rm x", "ask"),
+        ("git log > /config/x", "ask"),
+        # forms that can write, and commands that read content, are not in the list
+        ("git log --output=/homeassistant/x", "ask"),
+        ("git diff --output=/homeassistant/x", "ask"),
+        ("git branch -D main", "ask"),
+        ("find . -delete", "ask"),
+        ("cat /homeassistant/secr*.yaml", "ask"),
+        ("grep x /homeassistant/configuration.yaml", "ask"),
+        # the denies still win
+        ("cat /config/secrets.yaml", "deny"),
+        ("grep x /config/secrets.yaml", "deny"),
+        ("ls /homeassistant/secrets.yaml", "deny"),
+        ("cat /data/pi-agent/mcp-auth.json", "deny"),
+        ("ls /data/pi-agent/mcp-auth-refresh-abc.lock", "deny"),
+        ("cat /data/pi-agent/mcp.json", "deny"),
+        ("sudo ls", "deny"),
+        ("rm -rf /", "deny"),
+        ("ls /data/options.json", "deny"),
+    ],
+)
+def test_policy_bash_read_only_allows_and_their_limits(command, expected):
+    rules = rc.build_policy(True, Path("/data/pi-agent"))["bash"]
+    assert bash_decision(rules, command) == expected
+
+
+def test_policy_bash_allow_list_has_no_writer_or_content_reader():
+    banned = ("cat", "head", "tail", "grep", "rg", "find", "rm", "tee", "sed", "awk", "curl", "sh", "bash")
+    assert not [c for c in rc.BASH_READ_ONLY if c.split()[0] in banned]
+    # an allow with a free `*` exists only for commands that cannot write or run a program
+    assert {c.split()[0] for c in rc.BASH_READ_ONLY if "*" in c} == {"ls", "wc", "git"}
+    assert [c for c in rc.BASH_READ_ONLY if "*" in c and c.split()[0] == "git"] == ["git status *"]
+
+
+def test_policy_firecrawl_read_tools_allowed_others_ask():
+    tools = rc.build_policy(True, Path("/x"))["tools"]
+    for t in ("search", "scrape", "map", "similarity_search", "crawl_status", "batch_status", "health", "inference_config"):
+        assert tools[f"mcp__firecrawl__firecrawl_{t}"] == "allow"
+    allowed = [k for k, v in tools.items() if v == "allow" and k.startswith("mcp__firecrawl__")]
+    assert len(allowed) == 8 and not any(w in k for k in allowed for w in ("_extract", "batch_scrape", "cancel", "update", "_test"))
+    assert not any(k.endswith("firecrawl_crawl") for k in allowed)  # crawl itself starts a job: it asks
+
+
+def test_policy_protects_mcp_auth_and_lock_files_from_agent():
+    pol = rc.build_policy(True, Path("/data/pi-agent"))
+    f = "/data/pi-agent/mcp-auth*"  # the token file and mcp-auth-refresh-* locks
+    for tool in ("read", "grep", "find", "write", "edit"):
+        assert pol["tools"][f"{tool}:{f}"] == "deny"
+    assert pol["special"][f"external_directory:{f}"] == "deny"
+    assert pol["bash"]["*/pi-agent/mcp-auth*"] == "deny"
+    assert rc.build_policy(False, Path("/data/pi-agent"))["tools"][f"write:{f}"] == "deny"  # never writable
 
 
 # --- settings ----------------------------------------------------------------------------------
@@ -404,21 +488,23 @@ def test_update_settings_recovers_from_corrupt_file(env):
 
 
 def test_motd_nothing_configured_explains_what_to_do():
-    text, problems = rc.build_motd({}, {"providers": {}}, "", "", ["homeassistant"], lambda v: False, "brave")
+    text, problems = rc.build_motd({}, {"providers": {}}, "", "", ["homeassistant"])
     assert problems and "No model provider is set up yet" in text and "builtin_api_keys" in text
 
 
-def test_motd_all_good_and_web_key_hint():
+def test_motd_all_good_and_firecrawl_hint():
     opts = {"builtin_api_keys": [{"env_var": "MISTRAL_API_KEY", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "mistral", "m", ["homeassistant"], lambda v: False, "brave")
-    assert not problems and "key for MISTRAL_API_KEY" in text and "BRAVE_SEARCH_API_KEY" in text
-    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", [], lambda v: True, "brave")
-    assert "[ok] web search" in text and "Home Assistant tools are off" in text
+    text, problems = rc.build_motd(opts, {"providers": {}}, "mistral", "m", ["homeassistant"])
+    assert not problems and "key for MISTRAL_API_KEY" in text and "set firecrawl_mcp_url" in text
+    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant", "firecrawl"])
+    assert "pi mcp login firecrawl" in text and "set firecrawl_mcp_url" not in text
+    text, _ = rc.build_motd(opts, {"providers": {}}, "", "", [])
+    assert "MCP servers are off" in text
 
 
 def test_motd_ignores_incomplete_builtin_entries():
     opts = {"builtin_api_keys": [{"env_var": "A_API_KEY", "api_key": ""}, {"env_var": "", "api_key": "k"}]}
-    text, problems = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant"], lambda v: False, "brave")
+    text, problems = rc.build_motd(opts, {"providers": {}}, "", "", ["homeassistant"])
     assert problems and "[ok] key for" not in text and "No model provider is set up yet" in text
 
 
@@ -431,10 +517,9 @@ def test_main_incomplete_builtin_entry_reports_no_provider(env, capsys):
 def test_motd_flags_provider_without_models():
     opts = {"custom_providers": [{"name": "aki"}]}
     text, problems = rc.build_motd(
-        opts, {"providers": {"aki": {"models": []}}}, "", "", ["homeassistant"], lambda v: False, "searxng"
+        opts, {"providers": {"aki": {"models": []}}}, "", "", ["homeassistant"]
     )
     assert problems and "provider aki has no models" in text
-    assert "[ok] web search: searxng" in text  # providers without a key never nag
 
 
 # --- main() end to end -------------------------------------------------------------------------
@@ -494,7 +579,7 @@ def test_main_mcp_two_servers_without_secrets_on_disk(env, capsys):
             assert "sup-token" not in f.read_text(), f
             assert ("SECRETPATH" in f.read_text()) == (f == mcp_file(env)), f
     assert "SECRETPATH" not in err
-    assert "[ok] Home Assistant MCP servers: homeassistant, ha" in (env / "root/.pi-agent-motd").read_text()
+    assert "[ok] MCP servers: homeassistant, ha" in (env / "root/.pi-agent-motd").read_text()
 
 
 def test_main_mcp_without_ha_url_writes_only_hass_mcp(env, capsys):
@@ -539,6 +624,47 @@ def test_main_mcp_removes_our_entries_when_the_option_is_off_and_keeps_foreign_s
     assert mcp_servers(env) == {"mine": {"command": "npx", "args": ["x"], "enabled": False}}
 
 
+FC_URL = "https://mcp.example.test/mcp"
+
+
+def test_main_mcp_firecrawl_entry_merge_and_removal(env, capsys):
+    _, err = run_main(env, {"ha_mcp_url": HA_URL, "firecrawl_mcp_url": FC_URL}, capsys)
+    assert mcp_servers(env)["firecrawl"] == {"url": FC_URL, "oauth": {"clientRegistration": "dcr"}}
+    assert "MCP servers: homeassistant, ha, firecrawl" in err and FC_URL not in err
+    assert "pi mcp login firecrawl" in (env / "root/.pi-agent-motd").read_text()
+    # the owner's /mcp choices stay; the connection keys (url, oauth) are rebuilt
+    servers = mcp_servers(env)
+    servers["firecrawl"].update({"exposure": "direct", "enabled": False, "url": "http://old", "oauth": {"clientRegistration": "cimd"}})
+    write(mcp_file(env), {"mcpServers": servers})
+    run_main(env, {"firecrawl_mcp_url": FC_URL}, capsys)
+    assert mcp_servers(env)["firecrawl"] == {"url": FC_URL, "oauth": {"clientRegistration": "dcr"}, "exposure": "direct", "enabled": False}
+    run_main(env, {"firecrawl_mcp_url": ""}, capsys)  # empty option: only firecrawl goes
+    assert set(mcp_servers(env)) == {"homeassistant"}
+    run_main(env, {"firecrawl_mcp_url": FC_URL, "enable_mcp": False}, capsys)  # master switch
+    assert mcp_servers(env) == {}
+
+
+def test_main_firecrawl_bad_url_skipped_and_auth_file_untouched(env, capsys):
+    auth = env / "data/pi-agent/mcp-auth.json"
+    write(auth, {"tokens": "T"})
+    _, err = run_main(env, {"firecrawl_mcp_url": "mcp.example.test/mcp"}, capsys)
+    assert "firecrawl_mcp_url must start with http" in err and "firecrawl" not in mcp_servers(env)
+    run_main(env, {"firecrawl_mcp_url": FC_URL}, capsys)
+    assert json.loads(auth.read_text()) == {"tokens": "T"}  # Pi owns this file; the add-on never writes it
+
+
+def test_main_upgrade_from_0_2_3_removes_rpiv_web_tools(env, capsys):
+    agent = env / "data/pi-agent"
+    write(agent / "npm/node_modules/@juicesharp/rpiv-web-tools/package.json", {"version": "2.12.0"})
+    write(agent / "npm/node_modules/@juicesharp/rpiv-config/package.json", {"version": "1.0.0"})
+    write(agent / "npm/node_modules/pi-permission-system/package.json", {"version": "0.8.0"})
+    write(agent / "settings.json", {"packages": ["npm:pi-permission-system@0.8.0", "npm:@juicesharp/rpiv-web-tools@2.12.0", "npm:mine"]})
+    _, err = run_main(env, {"web_search_provider": "brave", "custom_providers": [provider(models=["m"])]}, capsys)  # the removed option is ignored
+    assert not (agent / "npm/node_modules/@juicesharp").exists()
+    assert json.loads((agent / "settings.json").read_text())["packages"] == ["npm:mine", "npm:pi-permission-system@0.8.0"]
+    assert "[ERROR]" not in err
+
+
 def test_main_mcp_invalid_file_is_kept_aside(env, capsys):
     write(mcp_file(env), "{not json")
     _, err = run_main(env, {}, capsys)
@@ -570,11 +696,11 @@ def test_main_api_key_not_written_to_models_json(env, capsys):
 
 def test_main_override_files_merge_into_generated_config(env, capsys):
     write(env / "config/models.override.json", {"providers": {"aki": {"models": [{"id": "extra"}]}}})
-    write(env / "config/pi-permissions.override.json", {"tools": {"web_fetch": "allow"}})
+    write(env / "config/pi-permissions.override.json", {"tools": {"write": "allow"}})
     run_main(env, {"custom_providers": [provider(models=["m"])]}, capsys)
     agent = env / "data/pi-agent"
     assert json.loads((agent / "models.json").read_text())["providers"]["aki"]["models"] == [{"id": "extra"}]
-    assert json.loads((agent / "pi-permissions.jsonc").read_text())["tools"]["web_fetch"] == "allow"
+    assert json.loads((agent / "pi-permissions.jsonc").read_text())["tools"]["write"] == "allow"
 
 
 def test_main_restart_is_idempotent_and_keeps_user_settings(env, capsys):
@@ -590,13 +716,6 @@ def test_main_restart_is_idempotent_and_keeps_user_settings(env, capsys):
     after = json.loads((agent / "settings.json").read_text())
     assert after["lastChangelogVersion"] == "9" and after["defaultProvider"] == "aki" and after["defaultModel"] == "m"
     assert len(after["packages"]) == len(set(after["packages"]))
-
-
-def test_main_web_provider_export(env, capsys):
-    exports, _ = run_main(env, {"web_search_provider": "tavily"}, capsys)
-    assert exports["WEB_SEARCH_PROVIDER"] == "tavily"
-    exports, _ = run_main(env, {}, capsys)
-    assert "WEB_SEARCH_PROVIDER" not in exports
 
 
 def test_main_override_breaking_providers_is_fatal(env, capsys):

@@ -30,7 +30,6 @@ ENV PI_SEED_DIR=/opt/pi-seed
 RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION} \
     && mkdir -p ${PI_SEED_DIR} \
     && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:pi-permission-system@0.8.0 \
-    && PI_CODING_AGENT_DIR=${PI_SEED_DIR} pi install npm:@juicesharp/rpiv-web-tools@2.12.0 \
     && pi --version
 
 # Home Assistant MCP server (small fallback set). hass-mcp 0.6.x needs Python >= 3.13: uv installs its own.

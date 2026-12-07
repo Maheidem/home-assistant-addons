@@ -13,7 +13,7 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 2. Work on `main`. Do not make a branch or a PR.
 3. Never touch another app. The old third-party app `eb14473a_pi_agent` is installed on the same Home Assistant. Do not update, stop or change it.
 4. Make no LLM call in tests. Use a dummy API key. In pi, a slash command that does not exist goes to the model as a prompt, so type only known commands.
-5. Keep secrets out of files, commits and reports. Secrets are the oMLX key and the secret path in `ha_mcp_url`. `ha_get_app` prints option values in plain text. Never quote them.
+5. Keep secrets out of files, commits and reports. Secrets are the oMLX key, the secret path in `ha_mcp_url`, the owner's Firecrawl address (`firecrawl_mcp_url`: write "<owner's Firecrawl MCP address>") and the tokens in `mcp-auth.json`. `ha_get_app` prints option values in plain text. Never quote them.
 6. Do not update the app in Home Assistant without a backup of the app made in the same release. If the backup call fails, stop and tell the owner.
 7. The release is done only when all three are true: the app runs the new version in Home Assistant, the log check passes, and the owner did the manual terminal check. If one is missing, say exactly which.
 
@@ -67,7 +67,7 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 
 ### 7. Verify
 1. `ha_get_app(slug="bc0f56d7_pi_agent")`: state `started`, `version` = new version. Do not quote the options.
-2. `ha_get_logs` for the app. Expected lines: `Pi <version>; agent dir: /data/pi-agent`, `MCP servers: homeassistant, ha`, `Permission policy written`, `Custom provider: ...`. Expected: no `WARNING` or `ERROR` line.
+2. `ha_get_logs` for the app. Expected lines: `Pi <version>; agent dir: /data/pi-agent`, `MCP servers: homeassistant, ha` (and `, firecrawl` since 0.2.4 when `firecrawl_mcp_url` is set), `Permission policy written`, `Custom provider: ...`. Expected: no `WARNING` or `ERROR` line.
 3. Over SSH: `sudo -n ls -la /addon_configs/bc0f56d7_pi_agent/`. Expected: `models.override.json` is still there.
 
 ### 8. Owner's manual check
@@ -75,6 +75,7 @@ The owner types in the app terminal, in this order:
 1. Refresh the defaults, only when the release changed them (README keeps old files as `*~`): `cp -b /opt/defaults/AGENTS.md /data/pi-agent/AGENTS.md && cp -b /opt/defaults/skills/home-assistant-config/SKILL.md /data/pi-agent/skills/home-assistant-config/SKILL.md`
 2. `pi --list-models`: the real provider and model show.
 3. `pi`, then `/mcp`: `homeassistant` and `ha` show and connect.
+   Since 0.2.4: `firecrawl` shows `needs sign-in` until the owner runs `pi mcp login firecrawl` (open the printed address, sign in, paste the failed `127.0.0.1` callback address into the terminal). Then `/mcp` shows it connected with its tools. This sign-in is a manual check: tests use a dummy address and never sign in. The server ends the sign-in after 7 days.
 4. Only for a release that changes the terminal page (touch scroll since 0.2.3): on the phone, swipe one finger at the shell prompt and inside `pi` (type `/hotkeys` for a long text). The text must scroll. The Mac proof uses Chromium, not the Android WebView.
 Until the owner reports the result, write "manual check not done" in the report.
 

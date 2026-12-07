@@ -4,7 +4,7 @@
 > This fork runs Pi 1.8.0 and builds the image on the device.
 
 The [Pi](https://pi.dev) coding agent in a Home Assistant sidebar terminal. Use any token-based model (Mistral, AKI.IO,
-any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools through two MCP servers: ha-mcp (main) and hass-mcp (small fallback).
+any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools through two MCP servers: ha-mcp (main) and hass-mcp (small fallback). Web search through your own Firecrawl MCP server (optional).
 
 ## Quick start
 1. Add this repository to the add-on store: `https://github.com/Maheidem/home-assistant-addons`, then install **Pi Agent**.
@@ -35,7 +35,7 @@ To replace your `AGENTS.md` and the `home-assistant-config` skill with the newer
 Extra provider settings can go in `/config/models.override.json` (merged over the generated file).
 
 ## Home Assistant MCP servers
-`enable_mcp` (default on) is the master switch. It gives the agent two MCP servers:
+`enable_mcp` (default on) is the master switch for all MCP servers. It gives the agent two Home Assistant MCP servers (the Firecrawl server has its own section below):
 
 | Server name | Tools | Source | Option |
 |---|---|---|---|
@@ -44,7 +44,7 @@ Extra provider settings can go in `/config/models.override.json` (merged over th
 
 - `ha_mcp_url`: install and start the **Home Assistant MCP Server** app first. Copy its URL, with the secret path, from the app's Log tab:
   `http://<home assistant IP>:9583/<secret_path>`. Empty means the `ha` server is not added.
-- Pi 1.8.0 has MCP built in (no extension). Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of its two servers there (`command` and `env`, or `url`). It removes an entry when its option is off. It keeps every other key, and every server you add yourself.
+- Pi 1.8.0 has MCP built in (no extension). Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of its servers there (`command` and `env`, or `url` and `oauth`). It removes an entry when its option is off. It keeps every other key, and every server you add yourself.
 - Secrets: `/data/pi-agent/mcp.json` holds the `ha_mcp_url` value as a literal `url`, because Pi does not expand variables there. The file has mode 0600. The agent cannot read or write it. The add-on options already hold the same value, so the file stays in backups. Your choices live in the same file, so they stay too. The Supervisor token is in no file: the wrapper `hass-mcp-run` reads it from the environment.
 - Disable a server: in Pi type `/mcp`, select the server, select **Disable**. Select **Enable** to turn it on again. Pi saves `"enabled": false` for the server in `mcp.json`. Use **Disable**, not **Disable in this project**: the project choice goes to a file in your working directory.
 - Code mode is the default way Pi reaches MCP tools: the model calls the `codemode` tool and a script calls `tools.mcp__<server>__<tool>`. To set it: `/mcp`, select the server, select **Exposure**, select `codemode`. Pi saves other values (`direct`, `deferred`, `hidden`) as `"exposure"` in `mcp.json`. `codemode` is the default, so Pi removes the key. Pi turns the `codemode` tool on by itself.
@@ -63,9 +63,43 @@ An agent with access can destroy things: delete files, break your config, or sen
 It's a speed bump, not a sandbox: bash rules match the command text so tricks get around them, `grep`/`find` on a directory
 can still read protected files inside it, and symlinks aren't resolved.
 
-## Web search
-Set `web_search_provider` (e.g. `brave`) and add its key as a `builtin_api_keys` entry (`BRAVE_SEARCH_API_KEY`).
-Searching is allowed; **fetching a URL always asks**, so read the full URL before approving.
+## Firecrawl MCP (web search)
+The agent has no web search of its own. It uses your Firecrawl MCP server (tools `firecrawl_*`). Before 0.2.4 the extension `rpiv-web-tools` and the option `web_search_provider` did this. Both are gone. The Supervisor drops the old option from your stored options and writes a warning in its log. No action is needed.
+
+1. Set the option `firecrawl_mcp_url` to the address of your Firecrawl MCP server (`https://<host>/mcp`) and restart the add-on. It needs `enable_mcp`. Empty means the `firecrawl` server is not added. The start log then says `MCP servers: homeassistant, ha, firecrawl`.
+2. Sign in once. In the add-on terminal run: `pi mcp login firecrawl`
+   - Pi prints an address. Open it on any device and sign in.
+   - The browser then goes to `http://127.0.0.1:<port>/callback?code=...` and shows an error. This is normal: the callback address exists only on the device of the browser.
+   - Copy that full address from the browser bar. Paste it into the terminal and press Enter.
+3. Check: start `pi`, type `/mcp`. The server `firecrawl` shows as connected with its tools. `needs sign-in` means that there is no valid token: run the login command again (or select the server and choose **Sign in**).
+- The tokens are in `/data/pi-agent/mcp-auth.json` (mode 0600, in the add-on backup). Pi refreshes them by itself. The agent cannot read or write this file or its lock files `mcp-auth-refresh-*`. `pi mcp logout firecrawl` deletes the tokens.
+- The Firecrawl server ends a sign-in after 7 days (168 hours). That limit is on the server. Then `/mcp` shows `needs sign-in` again: run the login command again.
+- Read tools run without a question: `firecrawl_search`, `_scrape`, `_map`, `_similarity_search`, `_crawl_status`, `_batch_status`, `_health`, `_inference_config`. These ask first: `firecrawl_crawl`, `_batch_scrape`, `_extract`, `_cancel_job`, `_inference_update`, `_inference_test`.
+- Choose how Pi shows the tools in `/mcp` (select the server, **Exposure**). The add-on does not set it.
+- Page contents are untrusted. A page can carry text that tries to give the agent orders.
+- Not verified here: the real sign-in with a real server. Do it once by hand after the update.
+
+## Your own permission rules
+The add-on writes `/data/pi-agent/pi-permissions.jsonc` at each start. Put your own rules in `/config/pi-permissions.override.json` (in Home Assistant: `/addon_configs/<slug>/pi-permissions.override.json`, for this add-on `/addon_configs/bc0f56d7_pi_agent/`). The add-on merges it over the generated policy at each start. Restart after a change.
+
+- The **last matching rule wins**. A new key goes after all keys of the add-on, also after its deny rules. A rule of yours can therefore take back a deny. Allow narrow things only.
+- A bash pattern matches the **whole command text**, and `*` also matches `;`, `&&`, `|`, `>` and `$(...)`. If you allow `ls *`, the text `ls x; rm -rf y` matches too, and so does `ls x > /homeassistant/file`. The add-on's own allow rules have extra `ask` rules for these characters. Your rules do not. Prefer exact commands without `*`, or add a later rule of `"ask"` for `*;*`, `*&*`, `*|*`, `*>*`, `*<*`, `*$*`.
+- `Allow Always` in the permission menu lasts one session and covers the exact command only.
+- By default these commands run without a question: `pwd`, `ls`, `wc`, `git status` (with arguments, but not with `; & | > < $` or a backtick or a new line), and exactly `git branch`, `git log`, `git log --oneline`, `git diff`, `git diff --stat`, `git show`. `cat`, `head`, `tail`, `grep` and `find` ask: use Pi's own `read` and `grep` tools for reading files.
+
+```json
+{
+  "bash": {
+    "git log -n 20": "allow",
+    "systemctl status *": "ask"
+  },
+  "tools": {
+    "mcp__myserver__*": "allow",
+    "read:/share/*.md": "allow"
+  }
+}
+```
+The first block is a bash pattern (exact command, and one with `*`). `mcp__<server>__*` in `tools` covers a whole MCP server. `read:<path pattern>` covers a path. Do not use `mcp__firecrawl__*` as an allow: it takes back the ask-first rule of the crawl and extract tools.
 
 ## Tips
 - Touch scroll: on a phone, swipe with one finger up or down in the terminal. The add-on turns the swipe into mouse-wheel input (script `touch-scroll.js`, added to the page by nginx). It scrolls tmux and Pi, or the plain shell buffer. A finger move down shows older text. It has no momentum. A tap, a long press and a pinch zoom work as before. It does nothing with a mouse.

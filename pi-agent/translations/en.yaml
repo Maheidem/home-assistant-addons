@@ -11,18 +11,18 @@ configuration:
   default_model:
     name: Default model
     description: Optional model ID, e.g. one listed by `pi --list-models`. Empty lets Pi choose.
-  web_search_provider:
-    name: Web search provider
-    description: Backend for the agent's web_search/web_fetch tools. Add its key under Other built-in providers (e.g. BRAVE_SEARCH_API_KEY, TAVILY_API_KEY). Empty uses Brave. Fetching a URL always asks first.
   restrict_sensitive_files:
     name: Protect sensitive files
     description: Stops the agent's file tools from reading secrets.yaml, .storage, .cloud, .git, ssl, backups and key files, and from writing them. A speed bump, not a sandbox: shell commands, directory-wide grep/find and symlinks can get around it. Writes and shell commands always ask first.
   enable_mcp:
     name: Home Assistant MCP
-    description: Master switch for the Home Assistant tools. On gives the agent hass-mcp (small tool set, runs in this add-on) and, when ha_mcp_url is set, ha-mcp (tools ha_*).
+    description: Master switch for the MCP servers. On gives the agent hass-mcp (small tool set, runs in this add-on), ha-mcp (tools ha_*) when ha_mcp_url is set, and Firecrawl when firecrawl_mcp_url is set.
   ha_mcp_url:
     name: ha-mcp URL
     description: "Optional. Full URL of your Home Assistant MCP Server app, with its secret path, for example http://192.168.1.10:9583/<secret_path>. Open that app in Home Assistant (Settings, Apps) and copy the URL from its Log tab. The host is the IP address of Home Assistant; the port is 9583. Install and start that app first. Empty means ha-mcp is not added."
+  firecrawl_mcp_url:
+    name: Firecrawl MCP URL
+    description: "Optional. Address of your Firecrawl MCP server, for example https://mcp.example.com/mcp. It gives the agent web search and page reading (tools firecrawl_*). After you set it and restart, sign in once: open the terminal and run `pi mcp login firecrawl` (see the README). Empty means the firecrawl server is not added. Needs enable_mcp."
   session_persistence:
     name: Persistent session (tmux)
     description: Keep the terminal session alive when you close the panel.

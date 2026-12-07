@@ -79,6 +79,7 @@ write_dummy_options() { # $1 = arch work dir
   "builtin_api_keys": [], "restrict_sensitive_files": true,
   "custom_providers": [{"name": "dummy", "base_url": "http://dummy.invalid/v1", "api_key": "dummy-key", "models": ["dummy-model"]}],
   "enable_mcp": true, "ha_mcp_url": "http://dummy.invalid/mcp-dummy-secret-path",
+  "firecrawl_mcp_url": "https://dummy.invalid/firecrawl-dummy/mcp",
   "session_persistence": true, "terminal_font_size": 14, "terminal_theme": "dark",
   "working_directory": "/homeassistant"
 }
@@ -88,7 +89,7 @@ JSON
 pi_version_ok() { local v; v=$(dx "$1" pi --version 2>&1); [ "$v" = "$PI_EXPECT" ] || { echo "pi --version is '$v', expected '$PI_EXPECT'"; return 1; }; }
 pi_start_log_ok() {
   local want
-  for want in "Pi $PI_EXPECT; agent dir: /data/pi-agent" "MCP servers: homeassistant, ha" "Permission policy written" "Custom provider: dummy"; do
+  for want in "Pi $PI_EXPECT; agent dir: /data/pi-agent" "MCP servers: homeassistant, ha, firecrawl" "Permission policy written" "Custom provider: dummy"; do
     logs_have "$1" "$want" || { echo "missing log line: $want"; docker logs "$1" 2>&1 | tail -12; return 1; }
   done
 }
@@ -103,6 +104,8 @@ pi_files_ok() {
   local f
   for f in models.json settings.json pi-permissions.jsonc mcp.json; do dx "$1" sh -c "[ -s /data/pi-agent/$f ]" || { echo "missing $f"; return 1; }; done
   [ "$(dx "$1" stat -c %a /data/pi-agent/mcp.json)" = 600 ] || { echo "mcp.json mode is not 600"; return 1; }
+  dx "$1" jq -e '.mcpServers.firecrawl.oauth.clientRegistration=="dcr" and (.mcpServers.firecrawl.url|contains("dummy.invalid/firecrawl-dummy"))' /data/pi-agent/mcp.json >/dev/null \
+    || { echo "mcp.json has no firecrawl entry with oauth"; return 1; }
 }
 pi_no_token_ok() { # the dummy Supervisor token must be in no file
   ! dx "$1" grep -rlF -- "$DUMMY_TOKEN" /data /config /homeassistant /root 2>/dev/null | grep .
@@ -111,15 +114,17 @@ pi_models_ok() { dx -e PI_CODING_AGENT_DIR=/data/pi-agent "$1" pi --list-models 
 pi_packages_ok() { # package pins come from the Dockerfile
   local list pkg; list=$(dx -e PI_CODING_AGENT_DIR=/data/pi-agent "$1" pi list 2>&1)
   for pkg in $PI_PINS; do echo "$list" | grep -qF -- "$pkg" || { echo "pi list lacks $pkg"; return 1; }; done
+  ! echo "$list" | grep -qF rpiv-web-tools || { echo "pi list still shows rpiv-web-tools"; return 1; }
 }
-pi_restart_ok() { # a user key survives a restart, the connection keys are rebuilt
+pi_restart_ok() { # user keys survive a restart, the connection keys are rebuilt, Pi's token file is not touched
   local c=$1 n
-  dx "$c" sh -c "jq '.mcpServers.ha.url=\"http://changed.invalid\" | .mcpServers.ha.enabled=false | .mcpServers.mine={command:\"true\"}' /data/pi-agent/mcp.json > /tmp/m && cat /tmp/m > /data/pi-agent/mcp.json" || return 1
-  n=$(logs_count "$c" "MCP servers: homeassistant, ha")
+  dx "$c" sh -c "jq '.mcpServers.ha.url=\"http://changed.invalid\" | .mcpServers.ha.enabled=false | .mcpServers.firecrawl.exposure=\"direct\" | .mcpServers.firecrawl.oauth={clientRegistration:\"cimd\"} | .mcpServers.mine={command:\"true\"}' /data/pi-agent/mcp.json > /tmp/m && cat /tmp/m > /data/pi-agent/mcp.json && echo '{\"dummy\":\"token-file\"}' > /data/pi-agent/mcp-auth.json" || return 1
+  n=$(logs_count "$c" "MCP servers: homeassistant, ha, firecrawl")
   docker restart "$c" >/dev/null || return 1
-  wait_for "$START_TIMEOUT" logs_more "$c" 'MCP servers: homeassistant, ha' "$n" || { echo "no start log after restart"; return 1; }
-  dx "$c" jq -e '.mcpServers.mine.command=="true" and .mcpServers.ha.enabled==false and (.mcpServers.ha.url|contains("dummy.invalid/mcp-dummy"))' /data/pi-agent/mcp.json >/dev/null \
+  wait_for "$START_TIMEOUT" logs_more "$c" 'MCP servers: homeassistant, ha, firecrawl' "$n" || { echo "no start log after restart"; return 1; }
+  dx "$c" jq -e '.mcpServers.mine.command=="true" and .mcpServers.ha.enabled==false and (.mcpServers.ha.url|contains("dummy.invalid/mcp-dummy")) and .mcpServers.firecrawl.exposure=="direct" and .mcpServers.firecrawl.oauth.clientRegistration=="dcr"' /data/pi-agent/mcp.json >/dev/null \
     || { echo "mcp.json after restart: user key lost or connection key not rebuilt"; return 1; }
+  dx "$c" jq -e '.dummy=="token-file"' /data/pi-agent/mcp-auth.json >/dev/null || { echo "mcp-auth.json changed by the restart"; return 1; }
 }
 
 # --- one architecture: build, start, check, restart, remove ---------------------------------
@@ -147,7 +152,7 @@ run_arch() {
     chk "[$arch] pi-agent: Supervisor token in no file" pi_no_token_ok "$c"
     chk "[$arch] pi-agent: pi --list-models shows the dummy model" pi_models_ok "$c"
     chk "[$arch] pi-agent: pi list shows the pinned packages" pi_packages_ok "$c"
-    chk "[$arch] pi-agent: restart keeps user keys in mcp.json" pi_restart_ok "$c"
+    chk "[$arch] pi-agent: restart keeps user keys in mcp.json and the token file" pi_restart_ok "$c"
   fi
   docker rm -f "$c" >/dev/null 2>&1
 }
