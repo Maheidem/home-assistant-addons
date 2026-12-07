@@ -14,7 +14,8 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 3. Never touch another app. The old third-party app `eb14473a_pi_agent` is installed on the same Home Assistant. Do not update, stop or change it.
 4. Make no LLM call in tests. Use a dummy API key. In pi, a slash command that does not exist goes to the model as a prompt, so type only known commands.
 5. Keep secrets out of files, commits and reports. Secrets are the oMLX key and the secret path in `ha_mcp_url`. `ha_get_app` prints option values in plain text. Never quote them.
-6. The release is done only when all three are true: the app runs the new version in Home Assistant, the log check passes, and the owner did the manual terminal check. If one is missing, say exactly which.
+6. Do not update the app in Home Assistant without a backup of the app made in the same release. If the backup call fails, stop and tell the owner.
+7. The release is done only when all three are true: the app runs the new version in Home Assistant, the log check passes, and the owner did the manual terminal check. If one is missing, say exactly which.
 
 ## Known facts
 
@@ -52,12 +53,13 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 3. `git tag pi-agent-v<version> && git push origin pi-agent-v<version>`
 4. Check: `git ls-remote origin main` shows the HEAD hash. `git ls-remote origin refs/tags/pi-agent-v<version>` shows the tag.
 
-### 5. Backup (owner's OK first, then before the update)
+### 5. Backup (required before every update)
 1. Call `ha_manage_backup(scope="snapshot", action="create", include_addons=["bc0f56d7_pi_agent"], name="pi-agent before <version>")`
 2. Check: `ha_manage_backup(scope="snapshot", action="list")` shows the name. Its `addons` list holds `bc0f56d7_pi_agent`.
 3. Note the `backup_id` for a rollback.
 4. A custom backup with only `include_addons` holds no Home Assistant configuration. `ha_manage_backup` needs the default backup password to be set.
-5. `ha_manage_backup` is for the owner's call: make a backup only after the owner agrees.
+5. The backup is a required step. The owner's OK for the release covers it. Do not ask for a separate OK.
+6. If the backup call fails, stop. Tell the owner. Do not go to stage 6.
 
 ### 6. Update in Home Assistant (owner's OK first)
 1. `ha_manage_app(action="check_updates")`. Expected: `bc0f56d7_pi_agent` shows the new version.
@@ -110,9 +112,9 @@ Warning: restore replaces `/data` and `/config` of the app with the backup state
 - Colima can see only folders under `$HOME`, not `/private/tmp`. The script uses `~/.addon-smoke.*`.
 - From the host, nginx answers 403 by design (it allows only 127.0.0.1 and 172.30.32.2). The script curls inside the container.
 - `docker exec` does not carry the env that `run.sh` exports. Give `PI_CODING_AGENT_DIR=/data/pi-agent` with `-e`.
-- No backup and no tag were made in the first three runs (0.2.0 to 0.2.2). Stages 4 and 5 now require both.
+- The first three runs (0.2.0 to 0.2.2) made no backup. Stage 5 now requires a backup. Stage 4 requires a tag.
 - An update does not refresh `AGENTS.md` and the skill. Use the `cp -b` step in stage 8.
-- Before the first amd64 build on this Mac, the amd64 check in the script must pass. The first amd64 build had been done only on the VM before this script.
+- The script checks amd64 emulation before the amd64 build.
 
 ## Improve
 
