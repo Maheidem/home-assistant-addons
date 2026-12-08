@@ -11,7 +11,7 @@ Written for `pi-agent`. The test script runs the generic checks (build, start, h
 
 1. Get the owner's OK before every `git push`. Get a new OK before every change to the live Home Assistant. An OK for one release does not cover the next.
 2. Work on `main`. Do not make a branch or a PR.
-3. Never touch another app. The old third-party app `eb14473a_pi_agent` is installed on the same Home Assistant. Do not update, stop or change it.
+3. Never touch another app. (The old third-party app `eb14473a_pi_agent` was uninstalled on 2026-12-08; `bc0f56d7_pi_agent` is the only Pi Agent app on this Home Assistant.)
 4. Make no LLM call in tests. Use a dummy API key. In pi, a slash command that does not exist goes to the model as a prompt, so type only known commands.
 5. Keep secrets out of files, commits and reports. Secrets are the oMLX key, the secret path in `ha_mcp_url`, the owner's Firecrawl address (`firecrawl_mcp_url`: write "<owner's Firecrawl MCP address>") and the tokens in `mcp-auth.json`. `ha_get_app` prints option values in plain text. Never quote them.
 6. Do not update the app in Home Assistant without a backup of the app made in the same release. If the backup call fails, stop and tell the owner.
