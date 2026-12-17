@@ -13,23 +13,25 @@ configuration:
     description: Optional model ID, e.g. one listed by `pi --list-models`. Empty lets Pi choose.
   restrict_sensitive_files:
     name: Protect sensitive files
-    description: Stops the agent's file tools from reading secrets.yaml, .storage, .cloud, .git, ssl, backups and key files, and from writing them. A speed bump, not a sandbox: shell commands, directory-wide grep/find and symlinks can get around it. Writes and shell commands always ask first.
+    description: "Stops the agent's file tools from reading secrets.yaml, .storage, .cloud, .git, ssl, backups and key files, and from writing them. A speed bump, not a sandbox: shell commands, directory-wide grep/find and symlinks can get around it. Writes and shell commands always ask first."
   enable_mcp:
     name: Home Assistant MCP
-    description: Master switch for the MCP servers. On gives the agent hass-mcp (small tool set, runs in this add-on), ha-mcp (tools ha_*) when ha_mcp_url is set, and Firecrawl when firecrawl_mcp_url is set.
+    description: "Master switch for the MCP servers. On gives the agent hass-mcp (small tool set, runs in this add-on), ha-mcp (tools ha_*) when ha_mcp_url is set, and Firecrawl when firecrawl_mcp_url is set. Toggle individual servers on or off with clickable switches in the Web UI MCP tab."
   ha_mcp_url:
     name: ha-mcp URL
-    description: "Optional. Full URL of your Home Assistant MCP Server app, with its secret path, for example http://192.168.1.10:9583/<secret_path>. Open that app in Home Assistant (Settings, Apps) and copy the URL from its Log tab. The host is the IP address of Home Assistant; the port is 9583. Install and start that app first. Empty means ha-mcp is not added."
+    description: "Optional. Full URL of your Home Assistant MCP Server app, with its secret path, for example http://192.168.1.10:9583/<secret_path>. Open that app in Home Assistant (Settings, Apps) and copy the URL from its Log tab. The host is the IP address of Home Assistant; the port is 9583. Install and start that app first. Empty means ha-mcp is not added. Once added, toggle it on or off in the Web UI MCP tab."
   firecrawl_mcp_url:
     name: Firecrawl MCP URL
-    description: "Optional. Address of your Firecrawl MCP server, for example https://mcp.example.com/mcp. It gives the agent web search and page reading (tools firecrawl_*). After you set it and restart, sign in once: open the terminal and run `pi mcp login firecrawl` (see the README). Empty means the firecrawl server is not added. Needs enable_mcp."
+    description: "Optional. Address of your Firecrawl MCP server, for example https://mcp.example.com/mcp. It gives the agent web search and page reading (tools firecrawl_*). After you set it and restart, sign in once via Settings → MCP in the Web UI or by running `pi mcp login firecrawl` in the integrated Terminal tab (see the README). Toggle it on or off in the Web UI MCP tab. Empty means the firecrawl server is not added. Needs enable_mcp."
   session_persistence:
-    name: Persistent session (tmux)
-    description: Hold Pi in a tmux session from app start on. Pi keeps running when you close the panel, and the panel attaches to it again. Off means Pi starts only when the terminal opens.
+    name: Persistent session (legacy)
+    description: "Legacy option kept for upgrade compatibility. The Web UI session daemon always keeps sessions running in the background across browser disconnects and devices."
   terminal_font_size:
-    name: Terminal font size
+    name: Terminal font size (legacy)
+    description: "Legacy option kept for upgrade compatibility. Font size is controlled by the Web UI and your browser."
   terminal_theme:
-    name: Terminal theme
+    name: Default Web UI theme
+    description: "Default dark or light theme for the Web UI; can also be changed live in Settings."
   working_directory:
     name: Working directory
     description: Where Pi starts. Must be /homeassistant, /config, /share or /media (or a folder inside).

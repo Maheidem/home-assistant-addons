@@ -93,23 +93,32 @@ pi_start_log_ok() {
     logs_have "$1" "$want" || { echo "missing log line: $want"; docker logs "$1" 2>&1 | tail -12; return 1; }
   done
 }
-pi_session_ok() { # with no browser: the tmux session `pi` and a pi process exist
-  wait_for 60 dx "$1" tmux has-session -t pi || { echo "no tmux session pi"; return 1; }
-  wait_for 60 dx "$1" pgrep -x pi >/dev/null || { echo "no pi process"; return 1; }
+pi_runtime_ok() { [ "$(dx "$1" curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8504/api/pi-web/runtime)" = 200 ]; }
+pi_session_ok() { # sessiond socket exists and pi-web runtime API answers 200
+  wait_for 60 dx "$1" test -S /data/pi-web/sessiond.sock || { echo "no /data/pi-web/sessiond.sock"; return 1; }
+  wait_for 60 pi_runtime_ok "$1" || { echo "pi-web runtime API did not answer 200"; return 1; }
 }
-pi_nginx_ok() { local c; c=$(dx "$1" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/); [ "$c" = 200 ] || { echo "nginx answered $c"; return 1; }; }
-pi_touch_script_ok() { # the page holds the relative script tag, and the script URL answers 200 with the JS
-  local page code
-  page=$(dx "$1" curl -s -m 10 http://127.0.0.1:7681/); [[ $page == *'<script src="pi-touch-scroll.js"></script></body>'* ]] || { echo "script tag not in the page"; return 1; }
-  code=$(dx "$1" curl -s -m 10 -o /tmp/ts.js -w '%{http_code}' http://127.0.0.1:7681/pi-touch-scroll.js); [ "$code" = 200 ] || { echo "script URL answered $code"; return 1; }
-  dx "$1" grep -q 'WheelEvent' /tmp/ts.js || { echo "script content is not the touch script"; return 1; }
+pi_nginx_ok() { # nginx answers 200 with HTML
+  local code
+  code=$(dx "$1" curl -s -m 10 -o /tmp/index.html -w '%{http_code}' http://127.0.0.1:7681/)
+  [ "$code" = 200 ] || { echo "nginx answered $code"; return 1; }
+  dx "$1" grep -qiE '<!doctype html>|<html' /tmp/index.html || { echo "nginx response is not HTML"; return 1; }
+}
+pi_web_projects_ok() { # /api/projects answers 200 JSON containing /homeassistant
+  local code
+  code=$(dx "$1" curl -s -m 10 -o /tmp/projects.json -w '%{http_code}' http://127.0.0.1:7681/api/projects)
+  [ "$code" = 200 ] || { echo "/api/projects answered $code"; return 1; }
+  dx "$1" jq -e '(if type == "array" then . else (.projects // []) end) | any(.path == "/homeassistant")' /tmp/projects.json >/dev/null \
+    || { echo "/api/projects does not contain /homeassistant"; return 1; }
 }
 pi_files_ok() {
   local f
-  for f in models.json settings.json pi-permissions.jsonc mcp.json; do dx "$1" sh -c "[ -s /data/pi-agent/$f ]" || { echo "missing $f"; return 1; }; done
-  [ "$(dx "$1" stat -c %a /data/pi-agent/mcp.json)" = 600 ] || { echo "mcp.json mode is not 600"; return 1; }
-  dx "$1" jq -e '.mcpServers.firecrawl.oauth.clientRegistration=="dcr" and (.mcpServers.firecrawl.url|contains("dummy.invalid/firecrawl-dummy"))' /data/pi-agent/mcp.json >/dev/null \
-    || { echo "mcp.json has no firecrawl entry with oauth"; return 1; }
+  for f in /data/pi-agent/models.json /data/pi-agent/settings.json /data/pi-agent/pi-permissions.jsonc /data/pi-agent/mcp-manager/config.json /etc/pi-web/defaults.json /data/pi-web/projects.json; do
+    dx "$1" test -s "$f" || { echo "missing $f"; return 1; }
+  done
+  [ "$(dx "$1" stat -c %a /data/pi-agent/mcp-manager/config.json)" = 600 ] || { echo "mcp-manager/config.json mode is not 600"; return 1; }
+  dx "$1" jq -e '.servers.firecrawl.oauth.clientRegistration=="dcr" and (.servers.firecrawl.url|contains("dummy.invalid/firecrawl-dummy")) and (.enabledServers|index("homeassistant")!=null) and (.enabledServers|index("ha")!=null) and (.enabledServers|index("firecrawl")!=null)' /data/pi-agent/mcp-manager/config.json >/dev/null \
+    || { echo "mcp-manager/config.json missing firecrawl oauth or enabledServers"; return 1; }
 }
 pi_no_token_ok() { # the dummy Supervisor token must be in no file
   ! dx "$1" grep -rlF -- "$DUMMY_TOKEN" /data /config /homeassistant /root 2>/dev/null | grep .
@@ -120,16 +129,18 @@ pi_packages_ok() { # package pins come from the Dockerfile
   for pkg in $PI_PINS; do echo "$list" | grep -qF -- "$pkg" || { echo "pi list lacks $pkg"; return 1; }; done
   ! echo "$list" | grep -qF rpiv-web-tools || { echo "pi list still shows rpiv-web-tools"; return 1; }
 }
-pi_restart_ok() { # user keys survive a restart, the connection keys are rebuilt, Pi's token file is not touched
+pi_restart_ok() { # user toggles/keys survive a restart, connection keys are rebuilt, token file and projects.json stay intact
   local c=$1 n
-  dx "$c" sh -c "jq '.mcpServers.ha.url=\"http://changed.invalid\" | .mcpServers.ha.enabled=false | .mcpServers.firecrawl.exposure=\"direct\" | .mcpServers.firecrawl.oauth={clientRegistration:\"cimd\"} | .mcpServers.mine={command:\"true\"}' /data/pi-agent/mcp.json > /tmp/m && cat /tmp/m > /data/pi-agent/mcp.json && echo '{\"dummy\":\"token-file\"}' > /data/pi-agent/mcp-auth.json" || return 1
+  dx "$c" sh -c "jq '.enabledServers |= map(select(. != \"ha\")) | .servers.ha.url=\"http://changed.invalid\" | .servers.firecrawl.exposure=\"direct\" | .servers.firecrawl.oauth={clientRegistration:\"cimd\"} | .servers.mine={command:\"true\"}' /data/pi-agent/mcp-manager/config.json > /tmp/m && cat /tmp/m > /data/pi-agent/mcp-manager/config.json && echo '{\"dummy\":\"token-file\"}' > /data/pi-agent/mcp-auth.json" || return 1
   n=$(logs_count "$c" "MCP servers: homeassistant, ha, firecrawl")
   docker restart "$c" >/dev/null || return 1
   wait_for "$START_TIMEOUT" logs_more "$c" 'MCP servers: homeassistant, ha, firecrawl' "$n" || { echo "no start log after restart"; return 1; }
   pi_session_ok "$c" || return 1
-  dx "$c" jq -e '.mcpServers.mine.command=="true" and .mcpServers.ha.enabled==false and (.mcpServers.ha.url|contains("dummy.invalid/mcp-dummy")) and .mcpServers.firecrawl.exposure=="direct" and .mcpServers.firecrawl.oauth.clientRegistration=="dcr"' /data/pi-agent/mcp.json >/dev/null \
-    || { echo "mcp.json after restart: user key lost or connection key not rebuilt"; return 1; }
+  dx "$c" jq -e '.servers.mine.command=="true" and ((.enabledServers|index("ha"))==null) and (.servers.ha.url|contains("dummy.invalid/mcp-dummy")) and .servers.firecrawl.exposure=="direct" and .servers.firecrawl.oauth.clientRegistration=="dcr"' /data/pi-agent/mcp-manager/config.json >/dev/null \
+    || { echo "mcp-manager/config.json after restart: user key/toggle lost or connection key not rebuilt"; return 1; }
   dx "$c" jq -e '.dummy=="token-file"' /data/pi-agent/mcp-auth.json >/dev/null || { echo "mcp-auth.json changed by the restart"; return 1; }
+  dx "$c" jq -e '(if type == "array" then . else (.projects // []) end) | any(.path == "/homeassistant")' /data/pi-web/projects.json >/dev/null \
+    || { echo "projects.json after restart does not contain /homeassistant"; return 1; }
 }
 
 # --- one architecture: build, start, check, restart, remove ---------------------------------
@@ -151,14 +162,14 @@ run_arch() {
   if [ "$ADDON" = pi-agent ]; then
     chk "[$arch] pi-agent: pi --version = $PI_EXPECT" pi_version_ok "$c"
     chk "[$arch] pi-agent: start log lines" pi_start_log_ok "$c"
-    chk "[$arch] pi-agent: tmux session pi and a pi process run with no browser" pi_session_ok "$c"
-    chk "[$arch] pi-agent: nginx answers 200 inside" pi_nginx_ok "$c"
-    chk "[$arch] pi-agent: page holds the touch-scroll script, URL answers 200" pi_touch_script_ok "$c"
-    chk "[$arch] pi-agent: generated files, mcp.json mode 600" pi_files_ok "$c"
+    chk "[$arch] pi-agent: sessiond socket exists and pi-web runtime answers 200" pi_session_ok "$c"
+    chk "[$arch] pi-agent: nginx answers 200 with HTML" pi_nginx_ok "$c"
+    chk "[$arch] pi-agent: /api/projects answers 200 with /homeassistant" pi_web_projects_ok "$c"
+    chk "[$arch] pi-agent: generated files, mcp-manager/config.json mode 600" pi_files_ok "$c"
     chk "[$arch] pi-agent: Supervisor token in no file" pi_no_token_ok "$c"
     chk "[$arch] pi-agent: pi --list-models shows the dummy model" pi_models_ok "$c"
     chk "[$arch] pi-agent: pi list shows the pinned packages" pi_packages_ok "$c"
-    chk "[$arch] pi-agent: restart keeps user keys in mcp.json and the token file" pi_restart_ok "$c"
+    chk "[$arch] pi-agent: restart keeps user toggles/keys in mcp-manager/config.json and projects.json" pi_restart_ok "$c"
   fi
   docker rm -f "$c" >/dev/null 2>&1
 }

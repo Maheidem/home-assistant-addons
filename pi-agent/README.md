@@ -1,25 +1,25 @@
 # Pi Agent for Home Assistant
 
 > This add-on is a fork of [pi-agent](https://github.com/yannick-vinkesteijn/ha-addons/tree/main/pi-agent) (0.1.2) by Yannick Vinkesteijn, MIT licence. See `LICENSE` in this folder.
-> This fork runs Pi 1.8.0 and builds the image on the device.
+> This fork runs Pi 1.10.0 with the native Web UI (`@jmfederico/pi-web`) and builds the image on the device.
 
-The [Pi](https://pi.dev) coding agent in a Home Assistant sidebar terminal. Use any token-based model (Mistral, AKI.IO,
-any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools through two MCP servers: ha-mcp (main) and hass-mcp (small fallback). Web search through your own Firecrawl MCP server (optional).
+The [Pi](https://pi.dev) coding agent with a native responsive Web UI (`@jmfederico/pi-web`) in the Home Assistant sidebar. It works on desktop, tablet, and the Home Assistant Companion App on mobile via Ingress. Use any token-based model (Mistral, AKI.IO, any OpenAI-compatible endpoint) to read, explain and fix your HA config. Home Assistant tools come through two MCP servers: `ha-mcp` (main) and `hass-mcp` (small fallback), plus optional web search through your own Firecrawl MCP server.
 
 ## Quick start
 1. Add this repository to the add-on store: `https://github.com/Maheidem/home-assistant-addons`, then install **Pi Agent**.
 2. In **Configuration**, add a provider (below), then start the add-on.
-3. Open **Pi Agent** in the sidebar. The terminal opens in Pi, in your last session. It shows no status text. If something stops Pi from working (no provider, a provider without models, a bad override file), it prints an error line first.
+3. Open **Pi Agent** in the sidebar. The native Web UI opens with `/homeassistant` (your `working_directory`) automatically pre-registered as a project. Pick a model and thinking level, or start chatting right away.
 
-## Terminal and sessions
-- Pi starts by itself when the app starts, also when nobody opens the terminal. With **session_persistence** on (default), the app holds Pi in a tmux session. The terminal attaches to it.
-- Pi runs in the back end of the app. The terminal page is a window on it. Every device that opens the page sees and types into the same session. A task that you start on one device continues on another. When you close the page, Pi does not stop.
-- Pi continues the last session of the working directory (`pi -c`). With no earlier session it starts a new one. A start makes no model call.
-- If the last session stopped in the middle of work (the app was restarted or updated; the last entry is a user message, a tool call, a tool result or a model error), Pi gets one message to carry on. Pi checks the real state first and does not repeat finished actions. When the last session ended clean, Pi waits and makes no model call. The message is sent at most one time for each app start. The text is in `/usr/local/lib/pi-agent/resume-message.txt`.
-- Unattended, Pi stops at the first permission question and waits for you. It does not approve or reject by itself.
-- A shell: leave Pi (`/quit` or Ctrl+D). The terminal then shows a normal shell. In tmux a second window is a shell too: Ctrl+B then C. To start Pi again, type `pi-start`.
-- With **session_persistence** off there is no tmux: Pi starts when the terminal opens, and each connection starts its own Pi.
-- Sessions hold what you and Pi wrote, also Home Assistant data. They are in `/data/pi-agent/sessions/` (included in the app backups). They are not deleted. To delete old ones, use `pi -r` (picker) or delete the files.
+## Web UI and sessions
+- **Native responsive UI:** Powered by `@jmfederico/pi-web`, served behind Home Assistant Ingress. Works cleanly on desktop browsers, tablets, and the Home Assistant Companion App on mobile—no terminal emulation needed.
+- **Persistent background sessions:** The background session daemon (`pi-web-sessiond`) keeps sessions alive across browser disconnects and devices. Start a task on your desktop and check or continue it from your phone; closing the panel does not stop Pi.
+- **Pre-registered project:** Your configured `working_directory` (`/homeassistant` by default) is automatically registered as a project on startup.
+- **Interactive permission cards:** Writes, edits, and ask-first shell or MCP calls present interactive `pi-permission-system` cards directly in the chat with **Allow Once**, **Allow Always**, **Reject**, and **Reject with Reason**. Unattended sessions pause at the first permission card until you respond.
+- **Workspace tools:** Built-in file explorer, Git diffs, Git worktrees, and a live model and thinking-level selector.
+- **Extensions and plugins:** Manage Pi packages and extensions in **Settings → Pi packages**, and Web UI plugins in **Settings → Plugins**.
+- **Integrated Terminal tab:** Open the **Terminal** tab for a full shell inside the add-on (`ha-safe-write`, `ha-reload`, `ha core logs`, `pi` CLI, `pi mcp login`, etc.).
+- **Options compatibility:** `terminal_theme` sets the default dark or light theme for the Web UI (you can also switch it live in **Settings**). `session_persistence` and `terminal_font_size` are kept as legacy options for seamless upgrades—the session daemon always keeps sessions running in the background.
+- **Session storage:** Sessions hold what you and Pi wrote, including Home Assistant data. They live in `/data/pi-agent/sessions/` (included in add-on backups).
 
 ## Providers
 ```yaml
@@ -54,16 +54,16 @@ Extra provider settings can go in `/config/models.override.json` (merged over th
 
 - `ha_mcp_url`: install and start the **Home Assistant MCP Server** app first. Copy its URL, with the secret path, from the app's Log tab:
   `http://<home assistant IP>:9583/<secret_path>`. Empty means the `ha` server is not added.
-- Pi 1.8.0 has MCP built in (no extension). Pi reads the servers from `/data/pi-agent/mcp.json`. At each start the add-on updates only the connection of its servers there (`command` and `env`, or `url` and `oauth`). It removes an entry when its option is off. It keeps every other key, and every server you add yourself.
-- Secrets: `/data/pi-agent/mcp.json` holds the `ha_mcp_url` value as a literal `url`, because Pi does not expand variables there. The file has mode 0600. The agent cannot read or write it. The add-on options already hold the same value, so the file stays in backups. Your choices live in the same file, so they stay too. The Supervisor token is in no file: the wrapper `hass-mcp-run` reads it from the environment.
-- Disable a server: in Pi type `/mcp`, select the server, select **Disable**. Select **Enable** to turn it on again. Pi saves `"enabled": false` for the server in `mcp.json`. Use **Disable**, not **Disable in this project**: the project choice goes to a file in your working directory.
-- Code mode is the default way Pi reaches MCP tools: the model calls the `codemode` tool and a script calls `tools.mcp__<server>__<tool>`. To set it: `/mcp`, select the server, select **Exposure**, select `codemode`. Pi saves other values (`direct`, `deferred`, `hidden`) as `"exposure"` in `mcp.json`. `codemode` is the default, so Pi removes the key. Pi turns the `codemode` tool on by itself.
-- Read-only tools run without a question. All other tools ask first, also when a `codemode` script calls them. The `codemode` tool itself asks once per script.
+- **Clickable MCP toggles:** Managed servers (`homeassistant`, `ha`, `firecrawl`) are written to `/data/pi-agent/mcp-manager/config.json` (mode `0600`) so you can toggle any server on or off with clickable switches in the Web UI **MCP** tab. On upgrade from earlier versions, existing add-on entries are automatically migrated from `mcp.json`, while any user-added servers in `mcp.json` remain intact.
+- At each start the add-on updates only the connection settings of its managed servers (`command` and `env`, or `url` and `oauth`) and removes an entry when its option is off. Your enabled/disabled toggles, exposure choices, and custom servers are preserved across restarts.
+- Secrets: `/data/pi-agent/mcp-manager/config.json` holds the `ha_mcp_url` value as a literal `url`. The file has mode `0600` and is protected from agent reads and writes. The add-on options already hold the same value, so the file stays in backups along with your toggles and settings. The Supervisor token is in no file: the wrapper `hass-mcp-run` reads it from the environment.
+- Code mode is the default way Pi reaches MCP tools: the model calls the `codemode` tool and a script calls `tools.mcp__<server>__<tool>`. You can change a server's exposure (`codemode`, `direct`, `deferred`, `hidden`) in **Settings → MCP** or via `/mcp` in the CLI.
+- Read-only tools run without a question. All other tools ask first via an interactive permission card, including when a `codemode` script calls them. The `codemode` tool itself asks once per script.
 - hass-mcp saves a copy of a dashboard before each change in `/data/dashboard-backups`.
 
 ## Safety: it asks first
 An agent with access can destroy things: delete files, break your config, or send data to your model provider. So:
-- **Reads** inside the mapped folders are free. **Writes, edits and shell commands ask first.**
+- **Reads** inside the mapped folders are free. **Writes, edits and shell commands ask first** using interactive `pi-permission-system` cards (*Allow Once / Allow Always / Reject / Reject with Reason*).
 - **Protected:** `secrets.yaml`, `.storage/`, `.cloud/`, `.git/`, `ssl/`, `/backup`, key files and the add-on options can't be read or written
   (`restrict_sensitive_files`, on by default). The policy and extension files are never writable.
 - **Config edits** go through `ha-safe-write` (backup, HA config check, rollback), then `ha-reload`. Undo with `ha-restore`.
@@ -77,15 +77,14 @@ can still read protected files inside it, and symlinks aren't resolved.
 The agent has no web search of its own. It uses your Firecrawl MCP server (tools `firecrawl_*`). Before 0.2.4 the extension `rpiv-web-tools` and the option `web_search_provider` did this. Both are gone. The Supervisor drops the old option from your stored options and writes a warning in its log. No action is needed.
 
 1. Set the option `firecrawl_mcp_url` to the address of your Firecrawl MCP server (`https://<host>/mcp`) and restart the add-on. It needs `enable_mcp`. Empty means the `firecrawl` server is not added. The start log then says `MCP servers: homeassistant, ha, firecrawl`.
-2. Sign in once. In the add-on terminal run: `pi mcp login firecrawl`
-   - Pi prints an address. Open it on any device and sign in.
-   - The browser then goes to `http://127.0.0.1:<port>/callback?code=...` and shows an error. This is normal: the callback address exists only on the device of the browser.
-   - Copy that full address from the browser bar. Paste it into the terminal and press Enter.
-3. Check: start `pi`, type `/mcp`. The server `firecrawl` shows as connected with its tools. `needs sign-in` means that there is no valid token: run the login command again (or select the server and choose **Sign in**).
-- The tokens are in `/data/pi-agent/mcp-auth.json` (mode 0600, in the add-on backup). Pi refreshes them by itself. The agent cannot read or write this file or its lock files `mcp-auth-refresh-*`. `pi mcp logout firecrawl` deletes the tokens.
-- The Firecrawl server ends a sign-in after 7 days (168 hours). That limit is on the server. Then `/mcp` shows `needs sign-in` again: run the login command again.
+2. Sign in once using either **Settings → MCP** in the Web UI or the integrated **Terminal** tab (`pi mcp login firecrawl`):
+   - Open the sign-in address on any device and complete authentication.
+   - If the browser redirects to `http://127.0.0.1:<port>/callback?code=...` and shows an error (normal when signing in from another device), copy that full callback URL from the browser bar and paste it back into the sign-in prompt or terminal.
+3. Check status and toggle `firecrawl` on or off in the Web UI **MCP** tab (or run `/mcp` in the CLI). `needs sign-in` means there is no valid token—sign in again via **Settings → MCP** or `pi mcp login firecrawl`.
+- The tokens are in `/data/pi-agent/mcp-auth.json` (mode `0600`, in the add-on backup). Pi refreshes them by itself. The agent cannot read or write this file or its lock files `mcp-auth-refresh-*`. `pi mcp logout firecrawl` deletes the tokens.
+- The Firecrawl server ends a sign-in after 7 days (168 hours). That limit is on the server. When it expires, sign in again via **Settings → MCP** or the integrated **Terminal** tab.
 - Read tools run without a question: `firecrawl_search`, `_scrape`, `_map`, `_similarity_search`, `_crawl_status`, `_batch_status`, `_health`, `_inference_config`. These ask first: `firecrawl_crawl`, `_batch_scrape`, `_extract`, `_cancel_job`, `_inference_update`, `_inference_test`.
-- Choose how Pi shows the tools in `/mcp` (select the server, **Exposure**). The add-on does not set it.
+- Choose how Pi exposes the tools in **Settings → MCP** (or `/mcp`). The add-on does not overwrite your choice.
 - Page contents are untrusted. A page can carry text that tries to give the agent orders.
 - Not verified here: the real sign-in with a real server. Do it once by hand after the update.
 
@@ -112,12 +111,12 @@ The add-on writes `/data/pi-agent/pi-permissions.jsonc` at each start. Put your 
 The first block is a bash pattern (exact command, and one with `*`). `mcp__<server>__*` in `tools` covers a whole MCP server. `read:<path pattern>` covers a path. Do not use `mcp__firecrawl__*` as an allow: it takes back the ask-first rule of the crawl and extract tools.
 
 ## Tips
-- Touch scroll: on a phone, swipe with one finger up or down in the terminal. The add-on turns the swipe into mouse-wheel input (script `touch-scroll.js`, added to the page by nginx). It scrolls tmux and Pi, or the plain shell buffer. A finger move down shows older text. It has no momentum. A tap, a long press and a pinch zoom work as before. It does nothing with a mouse.
-- Copying text: Pi captures the mouse, so hold **Shift** (**Option** on macOS) while you drag to select, then copy with Ctrl/Cmd+C.
-- Try it locally: `./dev/run-local.sh --mock-ha` (Docker; state in `~/pi-test`).
+- **Integrated Terminal tab:** Use the built-in **Terminal** tab whenever you want to run shell tools (`ha-safe-write`, `ha-reload`, `ha core logs`, `pi` CLI) without leaving the Web UI.
+- **Mobile and touch:** Because the Web UI is native HTML rather than a terminal emulator, normal touch scrolling and text selection work out of the box in desktop browsers and the Home Assistant Companion App.
+- **Try it locally:** `./dev/run-local.sh --mock-ha` (Docker; state in `~/pi-test`).
 
 ## Credits
 Inspired by [Robson Felix's Claude Code add-on](https://github.com/robsonfelix/robsonfelix-hass-addons/tree/main/claudecode) (MIT),
 which I use myself; a few pieces are adapted from it (see `LICENSE`). I also looked at
 [magnusoverli's OpenCode add-on](https://github.com/magnusoverli/opencode) (Unlicense); its approach to validated config writes
-shaped this one (ideas only). Uses [pi-permission-system](https://github.com/MasuRii/pi-permission-system) (MIT).
+shaped this one (ideas only). Uses [@jmfederico/pi-web](https://www.npmjs.com/package/@jmfederico/pi-web) (MIT) and [pi-permission-system](https://github.com/MasuRii/pi-permission-system) (MIT).

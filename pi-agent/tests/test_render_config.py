@@ -36,6 +36,7 @@ def env(tmp_path, monkeypatch):
         DEFAULTS_DIR=defaults,
         ROOT_HOME=tmp_path / "root",
         PPS_DIR=tmp_path / "pps",
+        PI_WEB_DEFAULTS_FILE=tmp_path / "etc-pi-web/defaults.json",
     )
     for k, v in paths.items():
         monkeypatch.setattr(rc, k, v)
@@ -335,6 +336,26 @@ def test_policy_protects_mcp_json_from_agent():
     assert pol["bash"]["*/pi-agent/mcp.json*"] == "deny"
 
 
+def test_policy_protects_mcp_manager_and_pi_web_config_from_agent():
+    pol = rc.build_policy(True, Path("/data/pi-agent"))
+    unrestricted = rc.build_policy(False, Path("/data/pi-agent"))
+
+    mgr = "/data/pi-agent/mcp-manager/*"
+    for tool in ("read", "grep", "find", "write", "edit"):
+        assert pol["tools"][f"{tool}:{mgr}"] == "deny"
+    assert pol["special"][f"external_directory:{mgr}"] == "deny"
+    assert pol["bash"]["*/pi-agent/mcp-manager*"] == "deny"
+    for tool in ("write", "edit"):
+        assert unrestricted["tools"][f"{tool}:{mgr}"] == "deny"
+    assert unrestricted["special"][f"external_directory:{mgr}"] == "deny"
+
+    for path in (f"{rc.DATA_DIR}/pi-web/config.json", "/etc/pi-web/*"):
+        for p in (pol, unrestricted):
+            for tool in ("write", "edit"):
+                assert p["tools"][f"{tool}:{path}"] == "deny"
+            assert p["special"][f"external_directory:{path}"] == "deny"
+
+
 def bash_decision(rules, command):
     """The decision of pi-permission-system 0.8.0 for a bash command: the regex of its wildcard-matcher.ts
     (`*` = any text, also `;` and newlines; a trailing ` *` also matches the bare command), last match wins.
@@ -389,6 +410,7 @@ def bash_decision(rules, command):
         ("cat /data/pi-agent/mcp-auth.json", "deny"),
         ("ls /data/pi-agent/mcp-auth-refresh-abc.lock", "deny"),
         ("cat /data/pi-agent/mcp.json", "deny"),
+        ("cat /data/pi-agent/mcp-manager/config.json", "deny"),
         ("sudo ls", "deny"),
         ("rm -rf /", "deny"),
         ("ls /data/options.json", "deny"),
@@ -545,71 +567,100 @@ def test_main_skips_incomplete_builtin_entries(env, capsys):
 HA_URL = "http://10.0.0.5:9583/SECRETPATH"
 
 
-def mcp_file(env):
+def legacy_mcp_file(env):
     return env / "data/pi-agent/mcp.json"
 
 
+def mcp_manager_file(env):
+    return env / "data/pi-agent/mcp-manager/config.json"
+
+
+def mcp_manager_data(env):
+    return json.loads(mcp_manager_file(env).read_text())
+
+
 def mcp_servers(env):
-    return json.loads(mcp_file(env).read_text())["mcpServers"]
+    return mcp_manager_data(env)["servers"]
+
+
+def mcp_enabled(env):
+    return mcp_manager_data(env)["enabledServers"]
 
 
 def test_main_mcp_two_servers_without_secrets_on_disk(env, capsys):
     exports, err = run_main(env, {"enable_mcp": True, "ha_mcp_url": HA_URL}, capsys)
-    assert (mcp_file(env).stat().st_mode & 0o777) == 0o600
-    servers = mcp_servers(env)
+    assert (mcp_manager_file(env).stat().st_mode & 0o777) == 0o600
+    assert not legacy_mcp_file(env).exists()
+    data = mcp_manager_data(env)
+    assert set(data) == {"servers", "enabledServers"}
+    servers = data["servers"]
     assert servers["homeassistant"] == {
         "command": "hass-mcp-run",
         "env": {"HASS_MCP_BACKUP_DIR": str(env / "data/dashboard-backups")},
     }
     assert servers["ha"] == {"url": HA_URL}
+    assert all("enabled" not in cfg for cfg in servers.values())
+    assert data["enabledServers"] == ["homeassistant", "ha"]
     assert "HA_MCP_URL" not in exports
-    # The Supervisor token reaches no file. The secret path is only in options.json and the MCP file.
+    # The Supervisor token reaches no file. The secret path is only in options.json and mcp-manager/config.json.
     for f in env.rglob("*"):
         if f.is_file() and f.name != "options.json":
             assert "sup-token" not in f.read_text(), f
-            assert ("SECRETPATH" in f.read_text()) == (f == mcp_file(env)), f
+            assert ("SECRETPATH" in f.read_text()) == (f == mcp_manager_file(env)), f
     assert "SECRETPATH" not in err
 
 
 def test_main_mcp_without_ha_url_writes_only_hass_mcp(env, capsys):
     run_main(env, {"enable_mcp": True}, capsys)
     assert list(mcp_servers(env)) == ["homeassistant"]
+    assert mcp_enabled(env) == ["homeassistant"]
 
 
 def test_main_mcp_bad_ha_url_is_skipped_with_warning(env, capsys):
     _, err = run_main(env, {"ha_mcp_url": "192.168.1.1:9583/x"}, capsys)
     assert "ha_mcp_url must start with http" in err
     assert list(mcp_servers(env)) == ["homeassistant"]
+    assert mcp_enabled(env) == ["homeassistant"]
 
 
-def test_main_mcp_restart_keeps_user_keys_and_rebuilds_connection_keys(env, capsys):
+def test_main_mcp_restart_keeps_user_keys_toggle_and_rebuilds_connection_keys(env, capsys):
     run_main(env, {"ha_mcp_url": HA_URL}, capsys)
-    # What Pi's /mcp panel saves: enabled, exposure, toolExposure. Plus an unknown key and a stale connection.
+    # User disables homeassistant in Web UI (removes from enabledServers), sets exposure/toolExposure,
+    # and injects stale connection keys, forbidden `enabled` key, and stray top-level key.
     servers = mcp_servers(env)
-    servers["homeassistant"].update({"enabled": False, "command": "stale", "extra": {"a": 1}})
+    servers["homeassistant"].update({"enabled": True, "command": "stale", "description": "Fallback HA"})
     servers["ha"].update({"exposure": "direct", "toolExposure": {"ha_get_*": "codemode"}, "url": "http://old/x"})
-    write(mcp_file(env), {"$schema": "S", "mcpServers": servers})
+    write(mcp_manager_file(env), {"$schema": "S", "servers": servers, "enabledServers": ["ha", "ha"]})
     run_main(env, {"ha_mcp_url": HA_URL}, capsys)
-    data = json.loads(mcp_file(env).read_text())
-    assert data["$schema"] == "S"
-    hass, ha = data["mcpServers"]["homeassistant"], data["mcpServers"]["ha"]
-    assert hass["enabled"] is False and hass["extra"] == {"a": 1} and hass["command"] == "hass-mcp-run"
+    data = mcp_manager_data(env)
+    assert set(data) == {"servers", "enabledServers"}
+    assert data["enabledServers"] == ["ha"]  # homeassistant stays disabled; duplicates stripped
+    hass, ha = data["servers"]["homeassistant"], data["servers"]["ha"]
+    assert "enabled" not in hass and hass["description"] == "Fallback HA" and hass["command"] == "hass-mcp-run"
     assert ha["exposure"] == "direct" and ha["toolExposure"] == {"ha_get_*": "codemode"} and ha["url"] == HA_URL
-    # A new URL replaces the old one and the choices stay.
+    # A new URL replaces the old one and the user's choices & toggles stay.
     run_main(env, {"ha_mcp_url": "http://other:1/y"}, capsys)
-    assert mcp_servers(env)["ha"] == {"url": "http://other:1/y", "exposure": "direct", "toolExposure": {"ha_get_*": "codemode"}}
-    assert (mcp_file(env).stat().st_mode & 0o777) == 0o600
+    assert mcp_servers(env)["ha"] == {
+        "url": "http://other:1/y",
+        "exposure": "direct",
+        "toolExposure": {"ha_get_*": "codemode"},
+    }
+    assert mcp_enabled(env) == ["ha"]
+    assert (mcp_manager_file(env).stat().st_mode & 0o777) == 0o600
 
 
 def test_main_mcp_removes_our_entries_when_the_option_is_off_and_keeps_foreign_servers(env, capsys):
     run_main(env, {"ha_mcp_url": HA_URL}, capsys)
-    servers = mcp_servers(env)
-    servers["mine"] = {"command": "npx", "args": ["x"], "enabled": False}
-    write(mcp_file(env), {"mcpServers": servers})
+    data = mcp_manager_data(env)
+    data["servers"]["mine"] = {"command": "npx", "args": ["x"]}
+    data["enabledServers"].append("mine")
+    write(mcp_manager_file(env), data)
     run_main(env, {"ha_mcp_url": ""}, capsys)  # empty URL: only `ha` goes
     assert set(mcp_servers(env)) == {"homeassistant", "mine"}
+    assert mcp_enabled(env) == ["homeassistant", "mine"]
     run_main(env, {"enable_mcp": False, "ha_mcp_url": HA_URL}, capsys)  # master switch: both go
-    assert mcp_servers(env) == {"mine": {"command": "npx", "args": ["x"], "enabled": False}}
+    assert mcp_servers(env) == {"mine": {"command": "npx", "args": ["x"]}}
+    assert mcp_enabled(env) == ["mine"]
 
 
 FC_URL = "https://mcp.example.test/mcp"
@@ -618,17 +669,70 @@ FC_URL = "https://mcp.example.test/mcp"
 def test_main_mcp_firecrawl_entry_merge_and_removal(env, capsys):
     _, err = run_main(env, {"ha_mcp_url": HA_URL, "firecrawl_mcp_url": FC_URL}, capsys)
     assert mcp_servers(env)["firecrawl"] == {"url": FC_URL, "oauth": {"clientRegistration": "dcr"}}
+    assert mcp_enabled(env) == ["homeassistant", "ha", "firecrawl"]
     assert "MCP servers: homeassistant, ha, firecrawl" in err and FC_URL not in err
-    # the owner's /mcp choices stay; the connection keys (url, oauth) are rebuilt
-    servers = mcp_servers(env)
-    servers["firecrawl"].update({"exposure": "direct", "enabled": False, "url": "http://old", "oauth": {"clientRegistration": "cimd"}})
-    write(mcp_file(env), {"mcpServers": servers})
+    # User disables firecrawl via enabledServers and sets exposure; connection keys (url, oauth) are rebuilt.
+    data = mcp_manager_data(env)
+    data["servers"]["firecrawl"].update({"exposure": "direct", "url": "http://old", "oauth": {"clientRegistration": "cimd"}})
+    data["enabledServers"] = ["homeassistant"]
+    write(mcp_manager_file(env), data)
     run_main(env, {"firecrawl_mcp_url": FC_URL}, capsys)
-    assert mcp_servers(env)["firecrawl"] == {"url": FC_URL, "oauth": {"clientRegistration": "dcr"}, "exposure": "direct", "enabled": False}
+    assert mcp_servers(env)["firecrawl"] == {
+        "url": FC_URL,
+        "oauth": {"clientRegistration": "dcr"},
+        "exposure": "direct",
+    }
+    assert mcp_enabled(env) == ["homeassistant"]
     run_main(env, {"firecrawl_mcp_url": ""}, capsys)  # empty option: only firecrawl goes
     assert set(mcp_servers(env)) == {"homeassistant"}
+    assert mcp_enabled(env) == ["homeassistant"]
     run_main(env, {"firecrawl_mcp_url": FC_URL, "enable_mcp": False}, capsys)  # master switch
-    assert mcp_servers(env) == {}
+    assert mcp_servers(env) == {} and mcp_enabled(env) == []
+
+
+def test_main_mcp_migrates_legacy_mcp_json_and_preserves_user_servers(env, capsys):
+    write(
+        legacy_mcp_file(env),
+        {
+            "$schema": "S",
+            "mcpServers": {
+                "homeassistant": {"command": "old", "enabled": False, "exposure": "direct"},
+                "ha": {"url": "http://old/x", "toolExposure": {"ha_get_*": "codemode"}},
+                "mine": {"command": "npx", "args": ["my-server"], "enabled": True},
+            },
+        },
+    )
+    run_main(env, {"ha_mcp_url": HA_URL}, capsys)
+    # Legacy mcp.json retains user server and schema, drops our managed servers, stays 0600.
+    legacy = json.loads(legacy_mcp_file(env).read_text())
+    assert legacy == {"$schema": "S", "mcpServers": {"mine": {"command": "npx", "args": ["my-server"], "enabled": True}}}
+    assert (legacy_mcp_file(env).stat().st_mode & 0o777) == 0o600
+    # Migrated entries land in mcp-manager/config.json with exposure/toolExposure and enabled=false respected.
+    data = mcp_manager_data(env)
+    assert data["servers"]["homeassistant"] == {
+        "command": "hass-mcp-run",
+        "env": {"HASS_MCP_BACKUP_DIR": str(env / "data/dashboard-backups")},
+        "exposure": "direct",
+    }
+    assert data["servers"]["ha"] == {"url": HA_URL, "toolExposure": {"ha_get_*": "codemode"}}
+    assert "enabled" not in data["servers"]["homeassistant"] and "enabled" not in data["servers"]["ha"]
+    assert data["enabledServers"] == ["ha"]
+
+
+def test_main_mcp_legacy_file_untouched_when_it_has_only_user_servers(env, capsys):
+    original = '{"mcpServers": {"mine": {"command": "echo"}}}'
+    write(legacy_mcp_file(env), original)
+    run_main(env, {}, capsys)
+    assert legacy_mcp_file(env).read_text() == original
+
+
+def test_main_mcp_existing_manager_toggle_wins_over_legacy_mcp_json(env, capsys):
+    write(mcp_manager_file(env), {"servers": {"homeassistant": {"command": "hass-mcp-run", "exposure": "codemode"}}, "enabledServers": []})
+    write(legacy_mcp_file(env), {"mcpServers": {"homeassistant": {"command": "old", "enabled": True, "exposure": "direct"}}})
+    run_main(env, {}, capsys)
+    assert json.loads(legacy_mcp_file(env).read_text()) == {"mcpServers": {}}
+    assert mcp_servers(env)["homeassistant"]["exposure"] == "codemode"
+    assert mcp_enabled(env) == []
 
 
 def test_main_firecrawl_bad_url_skipped_and_auth_file_untouched(env, capsys):
@@ -652,12 +756,96 @@ def test_main_upgrade_from_0_2_3_removes_rpiv_web_tools(env, capsys):
     assert "[ERROR]" not in err
 
 
-def test_main_mcp_invalid_file_is_kept_aside(env, capsys):
-    write(mcp_file(env), "{not json")
+@pytest.mark.parametrize("bad_content", ["{not json", '{"servers": []}', '{"servers": {}, "enabledServers": "nope"}'])
+def test_main_mcp_invalid_file_is_kept_aside(env, capsys, bad_content):
+    write(mcp_manager_file(env), bad_content)
     _, err = run_main(env, {}, capsys)
     assert "not a valid MCP file" in err
-    assert (mcp_file(env).parent / "mcp.json.bad").read_text() == "{not json"
+    assert (mcp_manager_file(env).parent / "config.json.bad").read_text() == bad_content
     assert list(mcp_servers(env)) == ["homeassistant"]
+    assert mcp_enabled(env) == ["homeassistant"]
+
+
+# --- pi-web defaults, project seeding & exports ------------------------------------------------
+
+
+def test_build_pi_web_defaults_dark_and_light():
+    dark = rc.build_pi_web_defaults("dark")
+    assert dark == {
+        "installationName": "Home Assistant",
+        "defaultTheme": {"themeId": "themes:pi-web-dark", "auto": False},
+        "pathAccess": {"allowedPaths": ["/homeassistant", "/config", "/share", "/media"]},
+    }
+    light = rc.build_pi_web_defaults("light")
+    assert light["defaultTheme"] == {"themeId": "themes:pi-web-light", "auto": False}
+    assert rc.build_pi_web_defaults("unknown")["defaultTheme"]["themeId"] == "themes:pi-web-dark"
+
+
+def test_seed_pi_web_projects_fresh_idempotent_and_trailing_slash(tmp_path):
+    pi_web_dir = tmp_path / "pi-web"
+    rc.seed_pi_web_projects(pi_web_dir, "/homeassistant/")
+    projects_path = pi_web_dir / "projects.json"
+    data = json.loads(projects_path.read_text())
+    assert len(data["projects"]) == 1
+    proj = data["projects"][0]
+    assert proj["name"] == "Home Assistant"
+    assert proj["path"] == "/homeassistant"
+    assert proj["id"] and proj["createdAt"].endswith("Z")
+
+    # Re-running leaves the file completely untouched (even if the user renamed the project).
+    proj["name"] = "My Renamed HA"
+    projects_path.write_text(json.dumps({"projects": [proj]}))
+    rc.seed_pi_web_projects(pi_web_dir, "/homeassistant")
+    assert json.loads(projects_path.read_text()) == {"projects": [proj]}
+
+
+def test_seed_pi_web_projects_custom_workdir_and_preserves_user_projects(tmp_path):
+    pi_web_dir = tmp_path / "pi-web"
+    existing = {"id": "u1", "name": "Existing", "path": "/config", "createdAt": "2026-01-01T00:00:00Z"}
+    write(pi_web_dir / "projects.json", {"projects": [existing]})
+    rc.seed_pi_web_projects(pi_web_dir, "/share/my-project/")
+    projects = json.loads((pi_web_dir / "projects.json").read_text())["projects"]
+    assert projects[0] == existing
+    assert len(projects) == 2
+    assert projects[1]["name"] == "my-project" and projects[1]["path"] == "/share/my-project"
+
+    # Root directory "/" uses "/" as name.
+    rc.seed_pi_web_projects(pi_web_dir, "/")
+    projects = json.loads((pi_web_dir / "projects.json").read_text())["projects"]
+    assert projects[-1]["name"] == "/" and projects[-1]["path"] == "/"
+
+
+@pytest.mark.parametrize("bad_content", ["{not json", "{}", '{"projects": "bad"}'])
+def test_seed_pi_web_projects_backs_up_corrupt_file(tmp_path, capsys, bad_content):
+    pi_web_dir = tmp_path / "pi-web"
+    write(pi_web_dir / "projects.json", bad_content)
+    rc.seed_pi_web_projects(pi_web_dir, "/homeassistant")
+    assert "not a valid projects file" in capsys.readouterr().err
+    assert (pi_web_dir / "projects.json.bad").read_text() == bad_content
+    projects = json.loads((pi_web_dir / "projects.json").read_text())["projects"]
+    assert len(projects) == 1 and projects[0]["path"] == "/homeassistant"
+
+
+def test_main_writes_pi_web_defaults_projects_and_exports(env, capsys):
+    exports, _ = run_main(env, {"terminal_theme": "light", "working_directory": "/share/work"}, capsys)
+    pi_web_dir = env / "data/pi-web"
+    assert pi_web_dir.is_dir()
+    defaults = json.loads((env / "etc-pi-web/defaults.json").read_text())
+    assert defaults["defaultTheme"]["themeId"] == "themes:pi-web-light"
+    projects = json.loads((pi_web_dir / "projects.json").read_text())["projects"]
+    assert len(projects) == 1 and projects[0]["name"] == "work" and projects[0]["path"] == "/share/work"
+
+    assert exports["PI_WEB_DATA_DIR"] == str(pi_web_dir)
+    assert exports["PI_WEB_CONFIG"] == str(pi_web_dir / "config.json")
+    assert exports["PI_WEB_DEFAULTS_CONFIG"] == str(env / "etc-pi-web/defaults.json")
+    assert exports["PI_WEB_SESSIOND_SOCKET"] == str(pi_web_dir / "sessiond.sock")
+    assert exports["PI_WEB_HOST"] == "127.0.0.1"
+    assert exports["PI_WEB_PORT"] == "8504"
+    assert exports["PI_WEB_HOST_ACCESS"] == '{"mode":"any"}'
+    assert exports["XDG_CONFIG_HOME"] == str(env / "data/config")
+    # Backward-compatible UI exports remain intact.
+    assert exports["PI_UI_THEME"] == "light"
+    assert exports["PI_UI_WORKDIR"] == "/share/work"
 
 
 def test_main_upgrade_from_0_2_1_removes_adapter_and_cache_but_keeps_user_files(env, capsys):

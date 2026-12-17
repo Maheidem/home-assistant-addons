@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+- Native Web UI (`@jmfederico/pi-web`) replaces `ttyd` + `tmux` terminal emulation, with a responsive desktop, tablet, and mobile layout served behind Home Assistant Ingress.
+- Pi updated from `1.8.0` to `1.10.0`. The container base image switches to Debian Bookworm with Node 22 so `node-pty` (integrated web terminal) uses prebuilt binaries with zero C++ compilation.
+- Clickable MCP server toggles for `homeassistant`, `ha`, and `firecrawl` in the Web UI **MCP** tab (`/data/pi-agent/mcp-manager/config.json`, mode `0600`). On upgrade, existing add-on entries are automatically migrated from `mcp.json` while user-added servers in `mcp.json` stay intact.
+- Automatic pre-registration of `working_directory` (`/homeassistant`) as a default project in PI WEB.
+- Interactive permission cards for `pi-permission-system` (*Allow Once / Allow Always / Reject / Reject with Reason*), web management of Pi packages (**Settings → Pi packages**) and plugins (**Settings → Plugins**), OAuth login (**Settings → MCP**), file explorer, Git diffs, worktrees, model/thinking selector, and an integrated **Terminal** tab.
+- Existing add-on options remain backward-compatible (`session_persistence` and `terminal_font_size` are retained as legacy options; `terminal_theme` sets the default dark/light Web UI theme).
+
 ## 0.2.6
 - The terminal opens in Pi, in the last session of the working directory (`pi -c`). The status banner is gone. You see no text before Pi. Exception: a real problem (no provider, a provider without models, a bad override file) prints an error line first.
 - Pi starts when the app starts (with `session_persistence` on), also when nobody opens the terminal. The terminal attaches to the running Pi. With the option off, Pi starts when the terminal opens.

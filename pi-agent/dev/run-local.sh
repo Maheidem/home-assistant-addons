@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the add-on image locally with Docker, without Home Assistant.
 #
-#   ./dev/run-local.sh              build + run, open http://localhost:7681 (Pi is already running)
+#   ./dev/run-local.sh              build + run, open http://localhost:7681 (native Pi Web UI)
 #   ./dev/run-local.sh --mock-ha    also run a fake HA API so ha-safe-write / ha-reload work
 #   ./dev/run-local.sh --detach     run in the background (docker logs -f pi-agent-dev)
 #   ./dev/run-local.sh --stop       stop the background container
@@ -66,5 +66,5 @@ if [ "$MOCK" = 1 ]; then
 fi
 if [ "$DETACH" = 1 ]; then ARGS+=(-d); else ARGS+=(--rm -it); fi
 
-echo "Open http://localhost:$PORT and type: pi"
+echo "Open http://localhost:$PORT for the Pi Web UI"
 exec docker run "${ARGS[@]}" pi-agent-test "${CMD[@]}"

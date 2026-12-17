@@ -5,11 +5,12 @@ Called by run.sh on every start. Writes the generated files and prints `export N
 lines on stdout for run.sh to eval; all log output goes to stderr.
 
 Ownership model:
-  - models.json, pi-permissions.jsonc, defaults in settings.json -> regenerated each start
-  - <agent dir>/mcp.json (Pi's built-in MCP) -> merged each start: only the connection keys of our three
-    servers are rewritten; the choices made in Pi's /mcp panel (enabled, exposure, toolExposure) and the
-    servers the user added stay
-  - AGENTS.md, skills, packages the user installed                          -> seeded once, never overwritten
+  - models.json, pi-permissions.jsonc, /etc/pi-web/defaults.json, defaults in settings.json
+      -> regenerated each start
+  - <agent dir>/mcp-manager/config.json -> merged each start: only the connection keys of our three
+    servers are rewritten; the choices made in the Web UI (enabledServers, exposure, toolExposure)
+    and any servers the user added stay; legacy entries in <agent dir>/mcp.json are migrated once
+  - AGENTS.md, skills, pi-web/projects.json, packages the user installed -> seeded once, never overwritten
   - /config/models.override.json, /config/pi-permissions.override.json
       -> optional, deep-merged over the generated files
 
@@ -27,7 +28,9 @@ import shutil
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
@@ -63,6 +66,7 @@ SEED_DIR = Path(os.environ.get("PI_SEED_DIR", "/opt/pi-seed"))
 DEFAULTS_DIR = Path(os.environ.get("DEFAULTS_DIR", "/opt/defaults"))
 ROOT_HOME = Path(os.environ.get("ROOT_HOME", "/root"))
 PPS_DIR = Path(os.environ.get("PPS_DIR", "/opt/pps"))
+PI_WEB_DEFAULTS_FILE = Path(os.environ.get("PI_WEB_DEFAULTS_FILE", "/etc/pi-web/defaults.json"))
 
 # Extensions bundled in the image; re-synced from the seed when their version changes.
 PINNED_PACKAGES = ["pi-permission-system"]
@@ -71,14 +75,15 @@ PINNED_PACKAGES = ["pi-permission-system"]
 # Removed from an upgraded install.
 LEGACY_PACKAGES = ["pi-mcp-adapter", "@juicesharp/rpiv-web-tools", "@juicesharp/rpiv-config"]
 
-# MCP server names (keys in <agent dir>/mcp.json). The Supervisor token is never written: the wrapper
-# hass-mcp-run reads it from the environment. The ha-mcp URL holds a secret path, so it is a literal
-# `url` (Pi does not expand variables there); the file is mode 0600 and protected from the agent.
+# MCP server names (keys in <agent dir>/mcp-manager/config.json). The Supervisor token is never written:
+# the wrapper hass-mcp-run reads it from the environment. The ha-mcp URL holds a secret path, so it is a
+# literal `url` (Pi does not expand variables there); the file is mode 0600 and protected from the agent.
 HASS_MCP_SERVER = "homeassistant"  # small fallback set (hass-mcp, runs in this container)
 HA_MCP_SERVER = "ha"  # main set (ha-mcp, in the user's own Home Assistant MCP Server app; tools ha_*)
 # Web search and page reading: the owner's Firecrawl MCP server, by URL, with OAuth. Pi stores the
 # tokens in <agent dir>/mcp-auth.json (not written by us; protected from the agent).
 FIRECRAWL_MCP_SERVER = "firecrawl"
+MANAGED_MCP_SERVERS = (HASS_MCP_SERVER, HA_MCP_SERVER, FIRECRAWL_MCP_SERVER)
 
 # Never readable by the agent when restrict_sensitive_files is on, and never writable at all.
 PROTECTED_PATHS = [
@@ -93,6 +98,7 @@ PROTECTED_PATHS = [
     "/data/options.json",
     "/data/pi-agent/auth.json",
     "/data/pi-agent/mcp.json",
+    "/data/pi-agent/mcp-manager/*",
     "/data/pi-agent/mcp-auth*",  # OAuth tokens, and the lock files mcp-auth-refresh-* of the refresh
     "/proc/*/environ",
     "/addon_configs/*/secrets*",
@@ -401,8 +407,11 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
         f"{agent}/settings.json",
         f"{agent}/models.json",
         f"{agent}/mcp.json",
+        f"{agent}/mcp-manager/*",
         f"{agent}/extensions/*",
         f"{agent}/npm/*",
+        f"{DATA_DIR}/pi-web/config.json",
+        "/etc/pi-web/*",
         "/opt/pps/*",
         "/config/*override*",
         "*/.pi/*",
@@ -452,6 +461,7 @@ def build_policy(restrict: bool, agent_dir: Path) -> dict[str, Json]:
                 "*/.cloud/*": "deny",
                 "*/data/options.json*": "deny",
                 "*/pi-agent/mcp.json*": "deny",
+                "*/pi-agent/mcp-manager*": "deny",
                 "*/pi-agent/mcp-auth*": "deny",
                 "*/proc/*/environ*": "deny",
             }
@@ -531,15 +541,16 @@ def update_settings(path: str | Path, provider: str, model: str) -> None:
 
 
 # Keys that say how to reach a server. They are rebuilt at each start. Every other key of an entry
-# (enabled, exposure, toolExposure, description, ...) belongs to the user and is kept.
-# `oauth` is one of them: it says how to sign in, Pi's /mcp panel never writes it, and the tokens are in mcp-auth.json.
+# (exposure, toolExposure, description, timeout, ...) belongs to the user and is kept.
+# `enabled` is forbidden inside mcp-manager server definitions (toggles live in top-level `enabledServers`).
+# `oauth` is one of the connection keys: it says how to sign in, and the tokens live in mcp-auth.json.
 MCP_CONNECTION_KEYS = ("command", "args", "env", "cwd", "url", "headers", "type", "oauth")
 
 
 def build_mcp_servers(ha_mcp_url: str, firecrawl_mcp_url: str, backup_dir: Path) -> dict[str, Json]:
     """Connection keys of our servers. The Supervisor token is not here: the wrapper hass-mcp-run
     takes it from the environment. An empty URL leaves its server out. Firecrawl signs in by OAuth with a
-    dynamic client registration; the exposure of its tools is the owner's choice in /mcp."""
+    dynamic client registration; the exposure of its tools is the owner's choice in the UI."""
     servers: dict[str, Json] = {
         # Dashboard tools save a backup before every change; /root is ephemeral, /data is not.
         HASS_MCP_SERVER: {"command": "hass-mcp-run", "env": {"HASS_MCP_BACKUP_DIR": str(backup_dir)}}
@@ -551,25 +562,116 @@ def build_mcp_servers(ha_mcp_url: str, firecrawl_mcp_url: str, backup_dir: Path)
     return servers
 
 
-def merge_mcp_file(path: Path, ours: dict[str, Json]) -> None:
-    """Update <agent dir>/mcp.json. For each of our three servers: rewrite the connection keys, keep the
-    user's other keys, or remove the entry when it is not in `ours`. Other servers are not touched."""
-    current = read_json(path, None)
-    valid = isinstance(current, dict) and isinstance(current.get("mcpServers", {}), dict)
-    if path.exists() and not valid:
-        warn(f"{path} is not a valid MCP file; it is kept as {path.name}.bad and a new one is written")
-        os.replace(path, path.with_name(path.name + ".bad"))
+def _migrate_legacy_mcp_json(legacy_path: Path) -> tuple[dict[str, bool], dict[str, dict[str, Json]]]:
+    """Pop our managed servers out of legacy <agent dir>/mcp.json so Pi-native MCP does not override
+    pi-mcp-manager toggles. Returns (legacy_enabled, legacy_kept) for migrated servers."""
+    legacy_enabled: dict[str, bool] = {}
+    legacy_kept: dict[str, dict[str, Json]] = {}
+    if not legacy_path.is_file():
+        return legacy_enabled, legacy_kept
+    legacy = read_json(legacy_path, None)
+    if not (isinstance(legacy, dict) and isinstance(legacy.get("mcpServers"), dict)):
+        return legacy_enabled, legacy_kept
+    legacy_servers: dict[str, Json] = legacy["mcpServers"]
+    changed = False
+    for name in MANAGED_MCP_SERVERS:
+        if name not in legacy_servers:
+            continue
+        old = legacy_servers.pop(name)
+        changed = True
+        if isinstance(old, dict):
+            enabled_val = old.get("enabled", True)
+            legacy_enabled[name] = enabled_val if isinstance(enabled_val, bool) else bool(enabled_val)
+            legacy_kept[name] = {k: v for k, v in old.items() if k not in MCP_CONNECTION_KEYS and k != "enabled"}
+    if changed:
+        write_json(legacy_path, legacy, mode=0o600)
+        info(f"Migrated managed MCP servers out of {legacy_path}")
+    return legacy_enabled, legacy_kept
+
+
+def sync_mcp_configs(agent_dir: Path, ours: dict[str, Json]) -> None:
+    """Sync our managed MCP servers into <agent dir>/mcp-manager/config.json and migrate any legacy
+    entries out of <agent dir>/mcp.json. User-added servers and Web UI toggle states are preserved."""
+    legacy_enabled, legacy_kept = _migrate_legacy_mcp_json(agent_dir / "mcp.json")
+
+    config_path = agent_dir / "mcp-manager" / "config.json"
+    current = read_json(config_path, None)
+    valid = (
+        isinstance(current, dict)
+        and isinstance(current.get("servers", {}), dict)
+        and isinstance(current.get("enabledServers", []), list)
+    )
+    if config_path.exists() and not valid:
+        warn(f"{config_path} is not a valid MCP file; it is kept as {config_path.name}.bad and a new one is written")
+        os.replace(config_path, config_path.with_name(config_path.name + ".bad"))
         current = None
     data: dict[str, Json] = current or {}
-    servers: dict[str, Json] = data.setdefault("mcpServers", {})
-    for name in (HASS_MCP_SERVER, HA_MCP_SERVER, FIRECRAWL_MCP_SERVER):
+    servers: dict[str, Json] = dict(data.get("servers") or {})
+    enabled_list: list[str] = [s for s in (data.get("enabledServers") or []) if isinstance(s, str)]
+
+    for name in MANAGED_MCP_SERVERS:
         if name not in ours:
             servers.pop(name, None)
+            enabled_list = [s for s in enabled_list if s != name]
             continue
+        existed = name in servers
         old = servers.get(name)
-        kept = {k: v for k, v in old.items() if k not in MCP_CONNECTION_KEYS} if isinstance(old, dict) else {}
+        kept = (
+            {k: v for k, v in old.items() if k not in MCP_CONNECTION_KEYS and k != "enabled"}
+            if isinstance(old, dict)
+            else {}
+        )
+        if not existed and name in legacy_kept:
+            kept = {**legacy_kept[name], **kept}
         servers[name] = {**ours[name], **kept}
-    write_json(path, data, mode=0o600)
+        if not existed and legacy_enabled.get(name, True) and name not in enabled_list:
+            enabled_list.append(name)
+
+    enabled_list = list(dict.fromkeys(enabled_list))
+    write_json(config_path, {"servers": servers, "enabledServers": enabled_list}, mode=0o600)
+
+
+# --- pi-web ------------------------------------------------------------------------------------
+
+
+def build_pi_web_defaults(theme: str) -> dict[str, Json]:
+    """Server-side defaults for @jmfederico/pi-web written on every start."""
+    theme_id = "themes:pi-web-light" if theme == "light" else "themes:pi-web-dark"
+    return {
+        "installationName": "Home Assistant",
+        "defaultTheme": {"themeId": theme_id, "auto": False},
+        "pathAccess": {
+            "allowedPaths": ["/homeassistant", "/config", "/share", "/media"],
+        },
+    }
+
+
+def seed_pi_web_projects(pi_web_dir: Path, workdir: str) -> None:
+    """Seed <pi_web_dir>/projects.json with the default working directory if not already present."""
+    projects_path = pi_web_dir / "projects.json"
+    normalized = workdir.rstrip("/") or "/"
+    current = read_json(projects_path, None)
+    valid = isinstance(current, dict) and isinstance(current.get("projects"), list)
+    if projects_path.exists() and not valid:
+        warn(
+            f"{projects_path} is not a valid projects file; "
+            f"it is kept as {projects_path.name}.bad and a new one is written"
+        )
+        os.replace(projects_path, projects_path.with_name(projects_path.name + ".bad"))
+        current = None
+    projects: list[Json] = list(current["projects"]) if current is not None else []
+    if any(isinstance(p, dict) and p.get("path") == normalized for p in projects):
+        return
+    name = "Home Assistant" if normalized == "/homeassistant" else (Path(normalized).name or normalized)
+    projects.append(
+        {
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "path": normalized,
+            "createdAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        }
+    )
+    write_json(projects_path, {"projects": projects})
 
 
 # --- main --------------------------------------------------------------------------------------
@@ -636,8 +738,8 @@ def main() -> None:
     write_json(PPS_DIR / "config.json", {"enabled": True, "yoloMode": False})
     exports["PI_PERMISSION_SYSTEM_CONFIG_PATH"] = str(PPS_DIR / "config.json")
 
-    # MCP: Pi's built-in MCP reads <agent dir>/mcp.json, and Pi's /mcp panel saves the user's choices there.
-    # Only the connection keys of our two servers are rewritten (see merge_mcp_file).
+    # MCP: @jmfederico/pi-mcp-manager reads <agent dir>/mcp-manager/config.json, where the Web UI saves
+    # user toggle states (`enabledServers`) and per-server overrides. Legacy entries in mcp.json are migrated.
     urls = {}
     for key in ("ha_mcp_url", "firecrawl_mcp_url"):
         urls[key] = str(opt(opts, key)).strip()
@@ -649,18 +751,35 @@ def main() -> None:
         if enable_mcp
         else {}
     )
-    merge_mcp_file(agent_dir / "mcp.json", servers)
+    sync_mcp_configs(agent_dir, servers)
     mcp_servers = list(servers)
     info(f"MCP servers: {', '.join(mcp_servers)}" if mcp_servers else "MCP disabled")
 
     ROOT_HOME.mkdir(parents=True, exist_ok=True)
     (ROOT_HOME / ".pi-agent-problems").write_text("".join(f"  [!] {p}\n" for p in PROBLEMS))
 
-    # Values run.sh needs for the terminal.
+    theme = str(opt(opts, "terminal_theme", "dark"))
+    workdir = str(opt(opts, "working_directory", "/homeassistant"))
+
+    # @jmfederico/pi-web state, defaults, and initial workspace project.
+    pi_web_dir = DATA_DIR / "pi-web"
+    pi_web_dir.mkdir(parents=True, exist_ok=True)
+    write_json(PI_WEB_DEFAULTS_FILE, build_pi_web_defaults(theme))
+    seed_pi_web_projects(pi_web_dir, workdir)
+
+    # Values run.sh needs for the UI / pi-web.
     exports["PI_UI_FONT_SIZE"] = str(opt(opts, "terminal_font_size", 14))
-    exports["PI_UI_THEME"] = str(opt(opts, "terminal_theme", "dark"))
+    exports["PI_UI_THEME"] = theme
     exports["PI_UI_SESSION_PERSIST"] = str(bool(opt(opts, "session_persistence", True))).lower()
-    exports["PI_UI_WORKDIR"] = str(opt(opts, "working_directory", "/homeassistant"))
+    exports["PI_UI_WORKDIR"] = workdir
+    exports["PI_WEB_DATA_DIR"] = str(pi_web_dir)
+    exports["PI_WEB_CONFIG"] = str(pi_web_dir / "config.json")
+    exports["PI_WEB_DEFAULTS_CONFIG"] = str(PI_WEB_DEFAULTS_FILE)
+    exports["PI_WEB_SESSIOND_SOCKET"] = str(pi_web_dir / "sessiond.sock")
+    exports["PI_WEB_HOST"] = "127.0.0.1"
+    exports["PI_WEB_PORT"] = "8504"
+    exports["PI_WEB_HOST_ACCESS"] = '{"mode":"any"}'
+    exports["XDG_CONFIG_HOME"] = str(DATA_DIR / "config")
 
     # Values are shell-quoted: API keys may contain quotes, $ or backslashes.
     for name, value in exports.items():
